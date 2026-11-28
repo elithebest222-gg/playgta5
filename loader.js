@@ -25,7 +25,8 @@ self.onmessage = (ev) => {
 	if (m.skipFx) gq.set('skipfx', String(m.skipFx));
 	if (m.rbEvery > 1) gq.set('rbevery', String(m.rbEvery));
 	if (m.compiles > 0) gq.set('compiles', String(m.compiles));
-	if (m.frustum) gq.set('frustum', '1');		// objects behind the camera or off the screen left out (wgpu_worker.js FRUSTUM)
+	if (m.frustum) gq.set('frustum', '1');
+	if (m.ui > 1) gq.set('ui', String(m.ui));		// interface pictures in targets of their own redrawn every N frames (wgpu_worker.js UI_EVERY)		// objects behind the camera or off the screen left out (wgpu_worker.js FRUSTUM)
 	if (m.boxKb > 0) gq.set('boxkb', String(m.boxKb));		// vertex data read for object sizes a frame (wgpu_worker.js BOX_FRAME_BYTES)		// pipelines compiled at once while playing (wgpu_worker.js PLAY_COMPILES)		// repeated read-backs fetched fresh every N frames (wgpu_worker.js RB_EVERY)		// shader effects left out altogether (wgpu_worker.js SKIP_FX)
 	if (m.aheadPlay !== undefined && m.aheadPlay !== 1) gq.set('aheadplay', String(m.aheadPlay));		// pipelines compiled ahead while playing (wgpu_worker.js AHEAD_PLAY)
 	if (m.chunk && m.chunk !== '0' && m.chunkAuto > 0) gq.set('chunkauto', m.chunkAuto.toFixed(1));		// the draw distance follows the frame rate (CHUNK_AUTO: the target frame time in ms)
