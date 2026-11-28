@@ -4156,12 +4156,15 @@ function benchVariants() {
 	v.push(FRUSTUM ? ['no off-screen culling', ['frustum', '0'], () => { FRUSTUM = false; }] : ['off-screen culling on', ['frustum', '1'], () => { FRUSTUM = true; }]);
 	v.push(OCCL ? ['no hidden-object culling', ['occl', '0'], () => { OCCL = false; }] : ['hidden-object culling on', ['occl', '1'], () => { OCCL = true; }]);
 	v.push(MOD_BUDGET ? ['no new-shader budget', ['mods', '0'], () => { MOD_BUDGET = 0; }] : ['new-shader budget 2 a frame', ['mods', '2'], () => { MOD_BUDGET = 2; }]);
-	if (RB_EVERY > 1 && RB_EVERY < 8) v.push(['read-backs every 8th frame', ['rbevery', '8'], () => { RB_EVERY = 8; }]);
+	// the amounts: one step further each way from where they are (what won is kept, and the next run tries the next step)
+	if (RB_EVERY > 1 && RB_EVERY < 32) { const n = RB_EVERY * 2; v.push(['read-backs every ' + n + 'th frame', ['rbevery', String(n)], () => { RB_EVERY = n; }]); }
 	if (FAST_GAP) {
-		if (FAST_GAP !== 60) v.push(['compile spacing at speed 60', ['fastgap', '60'], () => { FAST_GAP = 60; }]);
-		if (FAST_GAP !== 15) v.push(['compile spacing at speed 15', ['fastgap', '15'], () => { FAST_GAP = 15; }]);
+		const up = Math.min(240, FAST_GAP * 2), down = Math.max(10, FAST_GAP >> 1);
+		if (up !== FAST_GAP) v.push(['compile spacing at speed ' + up, ['fastgap', String(up)], () => { FAST_GAP = up; }]);
+		if (down !== FAST_GAP) v.push(['compile spacing at speed ' + down, ['fastgap', String(down)], () => { FAST_GAP = down; }]);
 	}
-	if (UI_EVERY > 1 || PROBE_EVERY > 1) v.push(['phone, map, sky every 6th frame', ['uiprobes', '6'], () => { UI_EVERY = Math.max(UI_EVERY, 6); PROBE_EVERY = Math.max(PROBE_EVERY, 6); }]);
+	const pic = Math.max(UI_EVERY, PROBE_EVERY);
+	if (pic > 1 && pic < 24) { const n = pic * 2; v.push(['phone, map, sky every ' + n + 'th frame', ['uiprobes', String(n)], () => { UI_EVERY = Math.max(UI_EVERY, n); PROBE_EVERY = Math.max(PROBE_EVERY, n); }]); }
 	return v;
 }const BENCH_SLOT = (isNode ? 0 : +(new URLSearchParams(self.location.search).get('benchslot') || 0)) || 10000, BENCH_SKIP = Math.min(2000, BENCH_SLOT / 5);		// (?benchslot=ms: tests)
 let bench = null, benchLastT = 0;
