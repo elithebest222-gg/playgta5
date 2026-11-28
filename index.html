@@ -465,7 +465,7 @@ function fpsDetail(d) {
 	// chunkActive false: no draw of the frames since the last report had the game's matrices where expected, so nothing could be left out (say so: the numbers would mislead)
 	const dist = d.chunk && (d.chunk.dist > 0 || d.chunk.tiny > 0);
 	const chunks = !dist && !d.occl ? '' : d.chunkActive === false ? 'draw distance: not working here (the game\'s object positions were not found), nothing left out'
-		: [dist && (d.chunk.dist > 0 ? 'draw distance ' + d.chunk.dist + ' m' + (d.chunkAuto > 0 ? ' (aiming at ' + Math.round(1000 / d.chunkAuto) + ' fps)' : '') + ' · ' : '') + Math.round(d.culled || 0) + ' far or tiny draws left out',
+		: [dist && (d.chunk.dist > 0 ? 'draw distance ' + d.chunk.dist + ' m' + (d.chunkAuto > 0 ? ' (aiming at ' + Math.round(1000 / d.chunkAuto) + ' fps)' : '') + (d.fastMove ? ', moving fast: the shortest' : '') + ' · ' : '') + Math.round(d.culled || 0) + ' far or tiny draws left out',
 			d.offScreen >= 0.5 && Math.round(d.offScreen) + ' behind the camera or off the screen (counted in the far ones)', d.occl && (d.occlOn ? Math.round(d.hidden || 0) + ' hidden behind others' : 'hidden ones: off here (' + (d.occlWhy || 'no depth yet') + ')'), d.sizedPct >= 0 && 'sizes known ' + d.sizedPct + ' %',
 			// why the world's draws that were drawn were kept (skinned, instanced, no position, other view, size unknown, near...): what could be left out next
 			d.kept && d.kept.length && 'kept: ' + d.kept.map((x) => Math.round(x[1]) + ' ' + x[0]).join(', ')].filter(Boolean).join(' · ');
@@ -558,9 +558,9 @@ const LOW_ARGS = () => ['-textureQuality=0', '-pedVariety=0', '-vehicleVariety=0
 // Fastest, Fast and Balanced differ only in resolution: the same lowest world, effects off (EFFECTS_OFF) and reflections redrawn every 30th frame (wgpu_worker.js REFLECT_EVERY).
 // On a 4-thread Chromebook (Intel N100) the frame time is set mostly by the number of draws (~1,100 at the lowest settings), not by pixels: resolution buys some frames, not all.
 // Fast and Balanced are Fastest with a sharper picture and blood on people (the page's choice: every speed setting of Fastest on all three low presets).
-const LOW_SPEED = { pop: '2,4', rbEvery: 4, compiles: 1, frustum: true, boxKb: 1024, ui: 3, args: LOW_ARGS, reflect: 60, effectsOff: true, chunk: '60,10,20', occl: true, fpsGoal: 50, aheadPlay: 0 };
-const SKIP_LOW = 'grass,trees_lod,trees_camera_aligned,cable,decal_dirt,decal_glue,decal_shadow_only';
-const LOW_ABOUT = 'at most 2 passers-by and 4 traffic cars around you (mission characters and cars are not affected), no grass, no far-away (still) trees, no power cables or dirt decals, the lowest world and effects; buildings and props drawn within 60 m of you (down to 20 m while the game is slow, more when there is room), small things only up close (car wheels too), nothing that is hidden behind a building or a hill or behind the camera. People and cars are always drawn.';
+const LOW_SPEED = { speedCull: true, pop: '2,4', rbEvery: 4, compiles: 1, frustum: true, boxKb: 1024, ui: 3, args: LOW_ARGS, reflect: 60, effectsOff: true, chunk: '60,10,20', occl: true, fpsGoal: 50, aheadPlay: 0 };
+const SKIP_LOW = 'grass,trees_lod,trees_camera_aligned,cable,decal_dirt,decal_glue,decal_shadow_only,vehicle_interior,vehicle_dash,vehicle_badges';
+const LOW_ABOUT = 'at most 2 passers-by and 4 traffic cars around you (mission characters and cars are not affected), no grass, no far-away (still) trees, no power cables, dirt decals or car interiors (seats, dashboards), the lowest world and effects; buildings and props drawn within 60 m of you (down to 20 m while the game is slow or you move fast, more when there is room), small things only up close (car wheels too), nothing that is hidden behind a building or a hill or behind the camera. People and cars are always drawn.';
 const QUALITY = {
 	fastest: Object.assign({}, LOW_SPEED, { label: 'Fastest', scale: 0.5, cap: [480, 270], skipFx: SKIP_LOW + ',ped_decal',
 		about: '270p at most (480x270), no blood on people; ' + LOW_ABOUT + ' For the weakest graphics chips, such as an Intel N100 Chromebook.' }),
@@ -712,6 +712,7 @@ function startEngine(local) {
 		pop: popWanted,
 		rbEvery: +(q.get('rbevery') || preset.rbEvery || 1),
 		compiles: q.get('compiles') !== null ? +q.get('compiles') : preset.compiles || 0,
+		speedCull: q.get('speedcull') !== null ? q.get('speedcull') === '1' : !!preset.speedCull,		// ?speedcull=0: the same draw distance at any speed
 		frustum: q.get('frustum') !== null ? q.get('frustum') === '1' : !!preset.frustum,		// ?frustum=0: draw what is behind the camera or off the screen
 		boxKb: +(q.get('boxkb') || preset.boxKb || 0),
 		ui: +(q.get('ui') || preset.ui || 1),		// ?ui=1: the phone and other interface pictures redrawn every frame		// ?compiles=0: no limit on pipelines compiling at once		// ?rbevery=1: every read-back fetched fresh		// ?pop=2,4: at most 2 passers-by and 4 traffic cars (io_worker.js popcycle.dat); ?pop=0 the game's own numbers
