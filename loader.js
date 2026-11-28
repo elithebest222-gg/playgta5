@@ -29,7 +29,8 @@ self.onmessage = (ev) => {
 	if (m.speedCull) gq.set('speedcull', '1');		// shortest draw distance while the camera moves fast (wgpu_worker.js SPEED_CULL)
 	if (m.ui > 1) gq.set('ui', String(m.ui));
 	if (m.probes > 1) gq.set('probes', String(m.probes));
-	if (m.mods > 0) gq.set('mods', String(m.mods));		// new shader modules a frame (wgpu_worker.js MOD_BUDGET)		// the sky's light and the water's ripples redrawn every N frames (wgpu_worker.js PROBE_EVERY)		// interface pictures in targets of their own redrawn every N frames (wgpu_worker.js UI_EVERY)		// objects behind the camera or off the screen left out (wgpu_worker.js FRUSTUM)
+	if (m.mods > 0) gq.set('mods', String(m.mods));
+	if (m.aheadWait > 0) gq.set('aheadwait', String(m.aheadWait));		// the title screen waits for this browser's known pipelines (wgpu_worker.js AHEAD_WAIT)		// new shader modules a frame (wgpu_worker.js MOD_BUDGET)		// the sky's light and the water's ripples redrawn every N frames (wgpu_worker.js PROBE_EVERY)		// interface pictures in targets of their own redrawn every N frames (wgpu_worker.js UI_EVERY)		// objects behind the camera or off the screen left out (wgpu_worker.js FRUSTUM)
 	if (m.boxKb > 0) gq.set('boxkb', String(m.boxKb));		// vertex data read for object sizes a frame (wgpu_worker.js BOX_FRAME_BYTES)		// pipelines compiled at once while playing (wgpu_worker.js PLAY_COMPILES)		// repeated read-backs fetched fresh every N frames (wgpu_worker.js RB_EVERY)		// shader effects left out altogether (wgpu_worker.js SKIP_FX)
 	if (m.aheadPlay !== undefined && m.aheadPlay !== 1) gq.set('aheadplay', String(m.aheadPlay));		// pipelines compiled ahead while playing (wgpu_worker.js AHEAD_PLAY)
 	if (m.chunk && m.chunk !== '0' && m.chunkAuto > 0) gq.set('chunkauto', m.chunkAuto.toFixed(1));		// the draw distance follows the frame rate (CHUNK_AUTO: the target frame time in ms)
