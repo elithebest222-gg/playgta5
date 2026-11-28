@@ -1198,8 +1198,8 @@ function frustumOut(bx) {
 	if (behind) return false;		// it crosses the camera's plane: kept
 	return left === 8 || right === 8 || below === 8 || above === 8;
 }
-// Moving fast (?speedcull=1, the page's low presets): while the camera moves more than SPEED_FAST metres a frame (smoothed; ~30 km/h at 25 fps), the draw distance is its
-// minimum and small things go at twice the size: driving and flying stream in new objects all the time, and fewer of them drawn means fewer made, uploaded and drawn.
+// Moving fast (?speedcull=1, the page's low presets): while the camera moves more than SPEED_FAST metres a frame (smoothed; ~30 km/h at 25 fps), the draw distance is 15 m
+// (trees 10 m), small things go at three times the size and decals on the ground are left out: driving and flying stream in new objects all the time, and fewer of them drawn means fewer made, uploaded and drawn.
 // A jump of more than 50 m (a cut, a respawn) is not counted as speed. Back to normal as soon as the camera slows down.
 const SPEED_CULL = isNode ? process.env.WGPU_SPEEDCULL === '1' : new URLSearchParams(self.location.search).get('speedcull') === '1';
 const SPEED_FAST = 0.3;
@@ -1256,7 +1256,9 @@ function chunkCull(vsProg, psProg, inst) {
 	const hx = Math.abs(W[0]) * ex + Math.abs(W[4]) * ey + Math.abs(W[8]) * ez, hy = Math.abs(W[1]) * ex + Math.abs(W[5]) * ey + Math.abs(W[9]) * ez, hz = Math.abs(W[2]) * ex + Math.abs(W[6]) * ey + Math.abs(W[10]) * ez;
 	if (frameVP && kind !== 2 && frustumOut(bx)) { frustumCulled++; return 1; }		// wholly behind the camera or off the screen this frame
 	if (kind === 7) { if (OCCL && occlHidden(bx)) return 2; keptWhy[7]++; return 0; }		// the ground: only when hidden (it reaches the horizon)
-	const dist = speedFast && CHUNK.dist > 0 ? Math.min(CHUNK.dist, CHUNK_MIN_DIST) : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 2 : CHUNK.tiny;
+	// moving fast: 15 m (or the minimum, if lower), small things at three times the size, no decals on the ground, trees only within 10 m
+	if (speedFast && kind === 3) return 1;
+	const dist = speedFast && CHUNK.dist > 0 ? Math.min(CHUNK.dist, CHUNK_MIN_DIST, kind === 5 ? 10 : 15) : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 3 : CHUNK.tiny;
 	if (dist > 0 && kind !== 2) {
 		const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy);
 		if (dx * dx + dy * dy > dist * dist) return 1;
