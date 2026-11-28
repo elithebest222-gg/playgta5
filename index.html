@@ -531,9 +531,13 @@ function fpsDetail(d) {
 		if (d.benchProgress) { const b = d.benchProgress; benchShow('\n' + b.slot + ' / ' + b.of + ': ' + b.label + ' · about ' + b.secondsLeft + ' s left\nKeep driving around the city until it is done.'); return; }
 		if (d.benchResult) {
 			const rows = d.benchResult, base = rows[0], keep = {};
-			const fmt = (r) => r.label.padEnd(30) + (r.avgMs ? (1000 / r.avgMs).toFixed(1) + ' FPS' : '-').padStart(9) + (Math.round(r.avgMs) + ' ms').padStart(8) + ('worst ' + Math.round(r.worstMs) + ' ms').padStart(15) + (r.hitchesPerMin.toFixed(1) + ' hitches/min').padStart(18);
+			const fmt = (r) => r.label.padEnd(32) + (r.avgMs ? (1000 / r.avgMs).toFixed(1) + ' FPS' : '-').padStart(9) + (Math.round(r.avgMs) + ' ms').padStart(8) + ('worst ' + Math.round(r.worstMs) + ' ms').padStart(15) + (r.hitchesPerMin.toFixed(1) + ' hitches/min').padStart(18) + (r.baseAvgMs ? ('  ' + (r.baseAvgMs >= r.avgMs ? '+' : '') + Math.round((r.baseAvgMs / r.avgMs - 1) * 100) + ' % vs current right around it') : '');
 			// kept: an alternative at least 5 % faster on average that does not hitch more (or hitches clearly less at the same speed)
-			for (const r of rows.slice(1)) if (r.param && r.frames > 30 && base.avgMs > 0 && ((r.avgMs < base.avgMs * 0.95 && r.hitchesPerMin <= base.hitchesPerMin * 1.1 + 0.5) || (r.avgMs < base.avgMs * 1.02 && r.hitchesPerMin < base.hitchesPerMin * 0.7 - 0.5))) keep[r.param[0]] = r.param[1];
+			// each against the current settings measured right before and after it (r.baseAvgMs), or the overall ones from an older worker
+			for (const r of rows.slice(1)) {
+				const bm = r.baseAvgMs || base.avgMs, bh = r.baseAvgMs ? r.baseHitchesPerMin : base.hitchesPerMin;
+				if (r.param && r.frames > 30 && bm > 0 && ((r.avgMs < bm * 0.95 && r.hitchesPerMin <= bh * 1.1 + 0.5) || (r.avgMs < bm * 1.02 && r.hitchesPerMin < bh * 0.7 - 0.5))) keep[r.param[0]] = r.param[1];
+			}
 			let saved = {};
 			try { saved = JSON.parse(localStorage.getItem('gta5-tuned') || '{}'); Object.assign(saved, keep); localStorage.setItem('gta5-tuned', JSON.stringify(saved)); } catch (e) { /* not kept */ }
 			const kept = Object.keys(keep).length ? 'Switched on from your next reload: ' + rows.filter((r) => r.param && keep[r.param[0]] === r.param[1]).map((r) => r.label).join(', ') + '.' : 'Nothing beat the current settings clearly: they stay as they are.';
