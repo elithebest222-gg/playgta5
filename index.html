@@ -569,9 +569,12 @@ const LOW_ARGS = () => ['-textureQuality=0', '-pedVariety=0', '-vehicleVariety=0
 // On a 4-thread Chromebook (Intel N100) the frame time is set mostly by the number of draws (~1,100 at the lowest settings), not by pixels: resolution buys some frames, not all.
 // Fast and Balanced are Fastest with a sharper picture and blood on people (the page's choice: every speed setting of Fastest on all three low presets).
 const LOW_SPEED = { aheadWait: 90, mods: 2, probes: 4, speedCull: true, pop: '2,4', rbEvery: 4, compiles: 1, frustum: true, boxKb: 1024, ui: 3, args: LOW_ARGS, reflect: 60, effectsOff: true, chunk: '60,10,20', occl: true, fpsGoal: 50, aheadPlay: 0 };
-const SKIP_LOW = 'grass,trees_lod,trees_camera_aligned,cable,decal_dirt,decal_glue,decal_shadow_only,vehicle_interior,vehicle_dash,vehicle_badges,vehicle_decal,clouds,ptfx_trail';
+const SKIP_LOW = 'grass,trees_lod,trees_camera_aligned,cable,decal_dirt,decal_glue,decal_shadow_only,vehicle_interior,vehicle_dash,vehicle_badges,vehicle_decal,clouds,ptfx_trail,vfx_decal';
 const LOW_ABOUT = 'at most 2 passers-by and 4 traffic cars around you (mission characters and cars are not affected), no grass, no far-away (still) trees, no power cables, dirt decals, clouds, tyre trails, car interiors (seats, dashboards) or decals on cars, the lowest world and effects; buildings and props drawn within 60 m of you (down to 20 m while the game is slow or you move fast, more when there is room), small things only up close (car wheels too), nothing that is hidden behind a building or a hill or behind the camera. People and cars are always drawn.';
 const QUALITY = {
+	potato: Object.assign({}, LOW_SPEED, { label: 'Potato', scale: 0.5, cap: [426, 240], pop: '1,2', chunk: '30,15,15', compiles: 1, mods: 1,
+		skipFx: SKIP_LOW + ',ped_decal,ptfx,rmptfx,ptxgpu,cpv_only',
+		about: '240p (426x240), at most 1 passer-by and 2 traffic cars, buildings and props within 30 m (15 m while slow or moving fast), no particles (smoke, dust, sparks), no blood, no bullet holes and other effect decals, no vertex-coloured background meshes; otherwise the same as Fastest. Everything left out that can be without breaking the game: for the most frames on an Intel N100 Chromebook.' }),
 	fastest: Object.assign({}, LOW_SPEED, { label: 'Fastest', scale: 0.5, cap: [480, 270], skipFx: SKIP_LOW + ',ped_decal',
 		about: '270p at most (480x270), no blood on people; ' + LOW_ABOUT + ' For the weakest graphics chips, such as an Intel N100 Chromebook.' }),
 	fast: Object.assign({}, LOW_SPEED, { label: 'Fast', scale: 0.5, cap: [640, 360], skipFx: SKIP_LOW,
@@ -583,7 +586,7 @@ const QUALITY = {
 };
 // The device's default: Fastest on a Chromebook or with 4 or fewer CPU threads (an N100 Chromebook: 15 fps on Fastest, Chrome's GPU process the limit; the low-memory
 // profile, 4 GB or less, always runs Fast), Full otherwise
-const QUALITY_DEFAULT = /\bCrOS\b/.test(navigator.userAgent) || navigator.hardwareConcurrency <= 4 || (navigator.deviceMemory && navigator.deviceMemory <= 4) ? 'fastest' : 'full';
+const QUALITY_DEFAULT = /\bCrOS\b/.test(navigator.userAgent) || navigator.hardwareConcurrency <= 4 || (navigator.deviceMemory && navigator.deviceMemory <= 4) ? 'potato' : 'full';
 let quality = QUALITY[q.get('quality')] ? q.get('quality') : (() => { try { const v = localStorage.getItem('gta5-quality'); return QUALITY[v] ? v : QUALITY_DEFAULT; } catch (e) { return QUALITY_DEFAULT; } })();
 // Low-memory profile (?low=1 forces it, ?low=0 forbids it; default: navigator.deviceMemory <= 4, which browsers report as 4 for 4 GB and less)
 const isLowMemory = () => { const v = q.get('low'); return v === '1' || (v !== '0' && !!navigator.deviceMemory && navigator.deviceMemory <= 4); };
