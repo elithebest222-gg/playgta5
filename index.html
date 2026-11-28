@@ -588,7 +588,7 @@ const QUALITY = {
 };
 // The device's default: Fastest on a Chromebook or with 4 or fewer CPU threads (an N100 Chromebook: 15 fps on Fastest, Chrome's GPU process the limit; the low-memory
 // profile, 4 GB or less, always runs Fast), Full otherwise
-const QUALITY_DEFAULT = /\bCrOS\b/.test(navigator.userAgent) || navigator.hardwareConcurrency <= 4 || (navigator.deviceMemory && navigator.deviceMemory <= 4) ? 'potato' : 'full';
+const QUALITY_DEFAULT = /\bCrOS\b/.test(navigator.userAgent) || navigator.hardwareConcurrency <= 4 || (navigator.deviceMemory && navigator.deviceMemory <= 4) ? 'fastest' : 'full';		// (Potato leaves out particles: explosions, muzzle flashes, fire - opt-in only)
 let quality = QUALITY[q.get('quality')] ? q.get('quality') : (() => { try { const v = localStorage.getItem('gta5-quality'); return QUALITY[v] ? v : QUALITY_DEFAULT; } catch (e) { return QUALITY_DEFAULT; } })();
 // Low-memory profile (?low=1 forces it, ?low=0 forbids it; default: navigator.deviceMemory <= 4, which browsers report as 4 for 4 GB and less)
 const isLowMemory = () => { const v = q.get('low'); return v === '1' || (v !== '0' && !!navigator.deviceMemory && navigator.deviceMemory <= 4); };
