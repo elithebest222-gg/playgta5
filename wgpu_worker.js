@@ -141,7 +141,7 @@ let noF32Filter = false, noD32S8 = false, noRG11 = false;
 let mem = null, memBuffer = null, i32 = null, u32 = null, f32 = null, u8 = null, ringBase = 0, ringSize = 0;
 let canvas = null, canvasCtx = null, canvasFormat = null, blit = null, canvasConfigured = false;
 let fpsChannel = null, fpsOverlayN = 0, fpsOverlayT = 0, overlayOn = false;		// overlayOn: the page shows the overlay ('=' key): only then are frames timed on the chip (gpuTiming)
-const ov = { idle: 0, wait: 0, pipe: 0, up: 0, draws: 0, gpu: 0, refl: 0, reflSkip: 0, merged: 0, reused: 0, noop: 0, culled: 0, chunkFrames: 0, mods: 0, pipes: 0, sized: 0, sizedK: 0, hidden: 0, passes: 0, submits: 0, bgs: 0, upBytes: 0, staged: 0, cpDef: 0, cpSplit: 0, rbReuse: 0, rbFirst: 0, mips: 0, mipsSkipped: 0, kept: null, passDraw: 0, passProxy: 0, passClear: 0, wRb: 0, wOcc: 0, wFence: 0, rbN: 0, rbMs: 0, cmds: 0, fxSkipped: 0 };		// merged/reused/noop: the counters' values at the last report		// the frame-rate overlay's sums since its last report (present)
+const ov = { idle: 0, wait: 0, pipe: 0, up: 0, draws: 0, gpu: 0, refl: 0, reflSkip: 0, ui: 0, uiSkip: 0, merged: 0, reused: 0, noop: 0, culled: 0, chunkFrames: 0, mods: 0, pipes: 0, sized: 0, sizedK: 0, hidden: 0, passes: 0, submits: 0, bgs: 0, upBytes: 0, staged: 0, cpDef: 0, cpSplit: 0, rbReuse: 0, rbFirst: 0, mips: 0, mipsSkipped: 0, kept: null, passDraw: 0, passProxy: 0, passClear: 0, wRb: 0, wOcc: 0, wFence: 0, rbN: 0, rbMs: 0, cmds: 0, fxSkipped: 0 };		// merged/reused/noop: the counters' values at the last report		// the frame-rate overlay's sums since its last report (present)
 const ovProgs = [];		// the programs drawn since the overlay's last report, each with its count in `ovN` (summed per effect for the report)
 // The GPU's share of a frame (the overlay's "GPU"): the time during which some submitted work is not finished yet, from the submit to the moment this worker learns that the
 // newest submit is done (its event loop gets a turn at least every 2 ms). It includes the GPU process's own work on the commands, so it is a little long, never short.
@@ -1412,19 +1412,35 @@ function occlHidden(bx) {
 	return true;
 }
 // a water-reflection draw makes its target a reflection (redrawn every REFLECT_EVERY frames from now); anything but the sky or clouds in a water reflection undoes that for good
+// Interface pictures drawn into targets of their own (the phone's screen, and the like: Scaleform movies, ?ui=N, the page's low presets) are redrawn every UI_EVERY frames
+// the same way and keep their picture in between: an incoming call took 93 draws a frame on the N100 Chromebook. Only a target smaller than the presented picture
+// (never the frame itself, nor a full-screen one), drawn by Scaleform and blits ('im') only: any other effect drawing into it undoes that for good.
+const UI_EVERY = isNode ? +(process.env.WGPU_UI_EVERY || 1) : Math.max(1, Math.min(30, +(new URLSearchParams(self.location.search).get('ui') || 1) | 0));
+let presentW = 0, presentH = 0, presentTex = null;
 function waterReflection(t, slice, ps) {
-	const kind = ps.reflKind || (ps.reflKind = /water_?reflection/i.test(ps.label) ? 'water' : /^(sky_system|clouds\w*)::/.test(ps.label) ? 'sky' : 'other');
+	const kind = ps.reflKind || (ps.reflKind = /water_?reflection/i.test(ps.label) ? 'water' : /^(sky_system|clouds\w*)::/.test(ps.label) ? 'sky' : /^scaleform/i.test(ps.label) ? 'ui' : /^im(ms)?::/i.test(ps.label) ? 'blit' : 'other');
+	if (t.ui) { if (kind === 'other' || kind === 'water' || kind === 'sky') { t.reflect = null; t.ui = false; t.every = 0; t.reflectNot = true; } return; }
+	if (kind === 'ui') {
+		const d = t.desc;
+		if (UI_EVERY > 1 && !t.reflect && !t.water && t !== presentTex && presentW && d.dimension !== '3d' && d.size.depthOrArrayLayers === 1 && (d.size.width < presentW * 0.75 || d.size.height < presentH * 0.75)) {
+			t.reflect = new Int32Array(6).fill(-1000000); t.ui = true; t.every = UI_EVERY; t.reflect[0] = presentCount;
+		}
+		return;
+	}
+	if (kind === 'blit') return;		// neutral: blits go into interface targets and ordinary ones alike
+	if (REFLECT_EVERY <= 1) { if (kind === 'other' && !t.reflect) t.reflectNot = true; return; }
 	if (t.water) { if (kind === 'other') { t.reflect = null; t.water = false; t.reflectNot = true; } }
 	else if (kind === 'water' && !t.reflect && t.desc.size.depthOrArrayLayers === 1) { t.reflect = new Int32Array(6).fill(-1000000); t.water = true; t.reflect[0] = presentCount; }
 	else if (kind === 'other' && !t.reflect) t.reflectNot = true;		// an ordinary target: never looked at again
 }
 function reflectDue(t, slice) {
-	if (REFLECT_EVERY <= 1 || slice > 5) return true;
+	const every = t.every || REFLECT_EVERY;
+	if (every <= 1 || slice > 5) return true;
 	const last = t.reflect[slice];
 	if (last === presentCount) return true;		// this face is being redrawn this frame
-	if (presentCount - last < REFLECT_EVERY + (t.reflectLag ? t.reflectLag[slice] : 0)) return false;
+	if (presentCount - last < every + (t.reflectLag ? t.reflectLag[slice] : 0)) return false;
 	// the first time, the faces are spread over the interval (face k one k-th later), so they are not all redrawn in one frame (~180 draws at once)
-	if (last < 0) (t.reflectLag || (t.reflectLag = new Int32Array(6)))[slice] = (slice * REFLECT_EVERY / 6) | 0;
+	if (last < 0) (t.reflectLag || (t.reflectLag = new Int32Array(6)))[slice] = (slice * every / 6) | 0;
 	else if (t.reflectLag) t.reflectLag[slice] = 0;
 	t.reflect[slice] = presentCount;
 	return true;
@@ -2860,7 +2876,7 @@ function doDraw(p) {
 	if (S.scissors.length && S.rs) { const rs0 = objs.get(S.rs), c = S.scissors[0]; if (rs0 && rs0.words[7] && (c[2] <= c[0] || c[3] <= c[1])) { noopDraws++; return; } }
 	// a draw into a reflection (REFLECT_EVERY): skipped while that face keeps its picture from an earlier frame
 	const r0 = S.rt[0], t0 = r0.tex ? objs.get(r0.tex) : null;
-	if (t0 && t0.reflect) {
+	if (t0 && t0.reflect && !t0.ui) {
 		if (!reflectDue(t0, r0.slice)) { ov.reflSkip++; return; }
 		ov.refl++;
 	}
@@ -2888,7 +2904,8 @@ function doDraw(p) {
 		if (pv) { psObj = pv.obj; psProg = pv.prog; }
 		if (lastFitVs !== vsObj || lastFitPs !== psObj) { lastFitVs = vsObj; lastFitPs = psObj; pdirty = true; }
 	} else if (lastFitVs) { lastFitVs = lastFitPs = null; pdirty = true; }
-	if (REFLECT_EVERY > 1 && psProg && t0 && !t0.reflectNot && t0.reflect !== undefined) waterReflection(t0, r0.slice, psProg);
+	if ((REFLECT_EVERY > 1 || UI_EVERY > 1) && psProg && t0 && !t0.reflectNot && t0.reflect !== undefined) waterReflection(t0, r0.slice, psProg);
+	if (t0 && t0.ui) { if (!reflectDue(t0, r0.slice)) { ov.uiSkip++; return; } ov.ui++; }		// an interface picture: decided once its draw is known to be the interface's (waterReflection)
 	if (pendingClears.length && (drawReadsPending(vsProg, 0) || drawReadsPending(psProg, 1))) flushPendingClears();
 	prepareDepthProxies(vsProg, 0);
 	if (psProg) prepareDepthProxies(psProg, 1);
@@ -4023,6 +4040,7 @@ const nanHuntParam = !isNode && new URLSearchParams(self.location.search).get('n
 let shotAllRtDone = false;
 async function present(id) {
 	const t = objs.get(id);
+	if (t && t.desc) { presentTex = t; presentW = t.desc.size.width; presentH = t.desc.size.height; }
 	if (t && canvasCtx) {
 		endPass();
 		// configure() reallocates the canvas's swap-chain textures: only on the first present and when the back buffer size changes (it ran every frame)
@@ -4097,7 +4115,7 @@ async function present(id) {
 		const tn = performance.now();
 		if (!fpsChannel) { fpsChannel = new BroadcastChannel('game-fps'); fpsChannel.onmessage = (e) => { if (e.data && e.data.overlay !== undefined) overlayOn = !!e.data.overlay; }; }
 		fpsOverlayN++;
-		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
+		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
 		else if (tn - fpsOverlayT >= 500) {
 			const n = Math.max(1, fpsOverlayN), ms = (tn - fpsOverlayT) / n, busy = gpuBusyMs(tn), gpuPer = (busy - ov.gpu) / n;
 			const byEffect = new Map();
@@ -4105,7 +4123,7 @@ async function present(id) {
 			ovProgs.length = 0;
 			const top = [...byEffect].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([e, c]) => [e, c / n]);
 			fpsChannel.postMessage({ fps: fpsOverlayN * 1000 / (tn - fpsOverlayT), ms, draws: (drawCount - ov.draws) / n, idle: ov.idle / n, wait: ov.wait / n, pipe: ov.pipe / n, up: ov.up / n, gpu: Math.min(ms, gpuPer),
-				top, refl: ov.refl / n, reflSkip: ov.reflSkip / n, reflEvery: REFLECT_EVERY, merged: (clearsMerged - ov.merged) / n, reused: (packsReused - ov.reused) / n, noop: (noopDraws - ov.noop) / n,
+				top, refl: ov.refl / n, reflSkip: ov.reflSkip / n, uiDrawn: ov.ui / n, uiSkip: ov.uiSkip / n, reflEvery: REFLECT_EVERY, merged: (clearsMerged - ov.merged) / n, reused: (packsReused - ov.reused) / n, noop: (noopDraws - ov.noop) / n,
 				culled: (chunkCulled - ov.culled) / n, chunk: CHUNK, chunkAuto: CHUNK_AUTO, chunkActive: chunkFrames > ov.chunkFrames, chip: overlayOn ? gpuTiming.result : null, overlay: overlayOn,
 				sizedPct: chunkSized + chunkUnsized - ov.sized > 0 ? Math.round(100 * (chunkSized - ov.sizedK) / (chunkSized + chunkUnsized - ov.sized)) : -1,
 				occl: OCCL, hidden: (occlCulled - ov.hidden) / n, occlOn: OCCL && occlActive(), occlWhy: OCCL ? occlStatus() : '',
@@ -4125,7 +4143,7 @@ async function present(id) {
 				// shader modules and pipelines made per second: each is compiled by Chrome's GPU process (shown there only as "GPU busy"), many while new places stream in
 				newShaders: (shaderModuleCount - ov.mods) * 1000 / (tn - fpsOverlayT), newPipelines: (pipeCreates + aheadMade - ov.pipes) * 1000 / (tn - fpsOverlayT) });
 			ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear();
-			fpsOverlayN = 0; fpsOverlayT = tn; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = 0; ov.gpu = busy; ov.draws = drawCount;
+			fpsOverlayN = 0; fpsOverlayT = tn; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = busy; ov.draws = drawCount;
 		}
 	}
 	{	// loading progress for the page (phase3/index.html): first frame, then the world. The world starts with the first frame with a real scene (loading screens draw ~10
