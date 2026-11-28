@@ -734,6 +734,7 @@ function startEngine(local) {
 		probes: +(q.get('probes') || preset.probes || 1),
 		mods: q.get('mods') !== null ? +q.get('mods') : preset.mods || 0,
 		waterDist: +(q.get('waterdist') || preset.waterDist || 0),
+		ioMb: +(q.get('iomb') || 0),		// ?iomb=N: the game reads at most N MB a second from the zip once playing (opt-in)
 		cap: q.get('cap') !== null ? +q.get('cap') : +((document.getElementById('fpscap') || {}).value || 0),		// the frame rate choice (?cap=0: none)		// ?waterdist=0: the water's surface to the horizon
 		aheadWait: q.get('aheadwait') !== null ? +q.get('aheadwait') : preset.aheadWait || 0,		// ?aheadwait=0: play as soon as the first view is ready		// ?mods=0: every new shader prepared at once		// ?probes=1: the sky's light and the water's ripples every frame		// ?ui=1: the phone and other interface pictures redrawn every frame		// ?compiles=0: no limit on pipelines compiling at once		// ?rbevery=1: every read-back fetched fresh		// ?pop=2,4: at most 2 passers-by and 4 traffic cars (io_worker.js popcycle.dat); ?pop=0 the game's own numbers
 		skipFx: q.get('skipfx') !== null ? (q.get('skipfx') === 'none' ? '' : q.get('skipfx')) : preset.skipFx || '',

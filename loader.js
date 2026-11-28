@@ -46,7 +46,7 @@ self.onmessage = (ev) => {
 	// the GPU worker reads the shaders (index, pipeline seeds, packs) from the folder: its fetch of <B>/shaders/<name> is answered from these Files (wgpu_worker.js localFiles)
 	if (L) gpu.postMessage({ localFiles: { prefix: B + '/shaders/', files: L.shaders, dir: L.shaderDir || null } });
 	const io = new Worker(B + '/io_worker.js');
-	io.postMessage({ init: true, base: dataBase, local: L && { manifest: L.manifest, files: L.files }, noStore: !!m.noStore, record: !!m.record, trace: !!m.trace, log: !!m.remoteLog, noHints: !!m.noHints, pop: m.pop || '', bootset: m.lowMemory ? 'bootset_low.json' : 'bootset.json' });		// starts the prefetch of the boot read set at once		// HTTP reads of all engine threads (platform/file/httpfs_wasm.cpp); same reason to create it up front
+	io.postMessage({ init: true, base: dataBase, local: L && { manifest: L.manifest, files: L.files }, noStore: !!m.noStore, record: !!m.record, trace: !!m.trace, log: !!m.remoteLog, noHints: !!m.noHints, pop: m.pop || '', ioMb: m.ioMb || 0, bootset: m.lowMemory ? 'bootset_low.json' : 'bootset.json' });		// starts the prefetch of the boot read set at once		// HTTP reads of all engine threads (platform/file/httpfs_wasm.cpp); same reason to create it up front
 	// The engine reads the data manifest itself (game.js wasm_httpfs_manifest_js, a synchronous request): give it the one the io worker has, from a URL that works
 	// on every engine thread (pthreads find it in their script's query string) and wherever the page is hosted.
 	const manifestUrl = L ? URL.createObjectURL(new Blob([L.manifestText], { type: 'application/json' })) : dataBase + 'manifest.json';
