@@ -603,7 +603,7 @@ function shaderForDraw(sh) {
 	if (sh.program !== undefined || !MOD_BUDGET) return shaderProgram(sh);
 	if (modFrame !== presentCount) { modFrame = presentCount; modThisFrame = 0; }
 	if (modThisFrame >= MOD_BUDGET) { modDeferred++; return null; }
-	if (FAST_GAP && speedFast && presentCount - lastFastModFrame < Math.max(1, (FAST_GAP / 3) | 0)) { modDeferred++; return null; }		// moving fast: spaced out (see FAST_GAP)
+	if (FAST_GAP && speedFast && presentCount - lastFastModFrame < Math.max(1, (FAST_GAP / 3) | 0) && !(shaderIndex && shaderIndex[sh.hash] && GAMEPLAY_FX.test(shaderIndex[sh.hash].effect || ''))) { modDeferred++; return null; }		// moving fast: spaced out (see FAST_GAP)
 	modThisFrame++; lastFastModFrame = presentCount;
 	return shaderProgram(sh);
 }
@@ -2386,7 +2386,7 @@ function getPipeline(vsObj, psObj, vsProg, psProg, layout, rtInfo, dsFormat) {
 		// pipeline, hundreds of new pipelines when a new area streams in: the hitches). Draws needing it are skipped until it is ready (a new object appears a frame or two later).
 		bucket.push(T.slice(0, n), PIPELINE_PENDING);
 		c.waiters.push(bucket, bucket.length - 1);
-		compileForDraw(c, desc, vbReq);
+		compileForDraw(c, desc, vbReq, isGameplayProg(psProg || vsProg));
 		return PIPELINE_PENDING;
 	}
 	const pl = compileSync(c, desc, vbReq);
@@ -2473,16 +2473,22 @@ let playCompiling = 0, compilesQueued = 0;
 const FAST_GAP = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('fastgap') || 0) | 0);
 let lastCompileFrame = -1000, lastFastModFrame = -1000;
 function compileAllowed() { return !FAST_GAP || !speedFast || presentCount - lastCompileFrame >= FAST_GAP; }
-function compileForDraw(c, desc, vbReq) {
+// What matters to play (people, vehicles, weapons: a mission car, a chasing police car, an enemy): never held back while moving fast, and ahead of the scenery in the queue.
+const GAMEPLAY_FX = /^(ped|vehicle|weapon|cloth|hair)/i;
+function isGameplayProg(prog) { if (!prog) return false; if (prog.gameplay === undefined) prog.gameplay = GAMEPLAY_FX.test(prog.label || ''); return prog.gameplay; }
+function compileForDraw(c, desc, vbReq, urgent) {
 	if (!PLAY_COMPILES) { compileAsync(c, desc, vbReq); return; }
-	if (playCompiling >= PLAY_COMPILES || !compileAllowed()) { compileQueue.push(c, desc, vbReq); compilesQueued++; return; }
-	playCompiling++; lastCompileFrame = presentCount;
+	if (playCompiling >= PLAY_COMPILES || (!urgent && !compileAllowed())) {
+		if (urgent) compileQueue.unshift(c, desc, vbReq, true); else compileQueue.push(c, desc, vbReq, false);
+		compilesQueued++; return;
+	}
+	playCompiling++; if (!urgent) lastCompileFrame = presentCount;
 	compileAsync(c, desc, vbReq, () => { playCompiling--; compilePump(); });
 }
 function compilePump() {		// the next queued compile, when one may start (after a compile, and at every present)
-	if (!compileQueue.length || playCompiling >= PLAY_COMPILES || !compileAllowed()) return;
-	const qc = compileQueue.shift(), qd = compileQueue.shift(), qv = compileQueue.shift();
-	compileForDraw(qc, qd, qv);
+	if (!compileQueue.length || playCompiling >= PLAY_COMPILES || (!compileQueue[3] && !compileAllowed())) return;
+	const qc = compileQueue.shift(), qd = compileQueue.shift(), qv = compileQueue.shift(), qu = compileQueue.shift();
+	compileForDraw(qc, qd, qv, qu);
 }
 function compileAsync(c, desc, vbReq, onDone) {
 	pipelinesPending++;
@@ -4231,7 +4237,7 @@ async function present(id) {
 				rbBig: rbBig / 1048576,
 				made: (texMade + bufMade - (ov.made || 0)) / n, reusedRes: (texReused + bufReused - (ov.reusedRes || 0)) / n,
 				fastMove: speedFast, modWait: (modDeferred - (ov.modDef || 0)) / n,
-				compQ: compileQueue.length / 3, compiling: playCompiling, offScreen: (frustumCulled - (ov.frustum || 0)) / n,
+				compQ: compileQueue.length / 4, compiling: playCompiling, offScreen: (frustumCulled - (ov.frustum || 0)) / n,
 				passTop: [...passHist].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k2, c]) => [k2, c / n]), depthLoads: depthLoadVariants,
 				// what the game sat waiting for (ms a frame this worker was idle with each kind of GPU answer outstanding), read-backs a frame and how long each took
 				waitRb: (waitedOn.readback - ov.wRb) / n, waitOcc: (waitedOn.occlusion - ov.wOcc) / n, waitFence: (waitedOn.fence - ov.wFence) / n,
