@@ -137,6 +137,16 @@
 // playgta5.com/data/) and every game file is read from it, by this page (title screen art, font, sound worklet), loader.js (game.wasm), the io worker (the game data)
 // and the GPU worker (the shaders). Only the scripts of the runtime (loader.js, game.js and the workers) come from the site.
 const q = new URLSearchParams(location.search);
+// What the in-game benchmark (the \ key) found faster on this device: URL parameters kept in this browser and applied on every load unless the address sets them itself
+// (?tuned=0 ignores them, ?tuned=reset forgets them).
+(() => {
+	try {
+		if (q.get('tuned') === 'reset') { localStorage.removeItem('gta5-tuned'); return; }
+		if (q.get('tuned') === '0') return;
+		const t = JSON.parse(localStorage.getItem('gta5-tuned') || '{}');
+		for (const [k, v] of Object.entries(t)) if (!q.has(k)) q.set(k, v);
+	} catch (e) { /* nothing kept */ }
+})();
 // URL prefix of the runtime's scripts: this page's own folder (a GitHub Pages project site lives under /<repository>/). The original host served them from
 // /b/8b0b5899ed (index.php put the build id into that text).
 const BASE = new URL('.', location.href).href.replace(/\/$/, '');
@@ -512,14 +522,29 @@ function fpsDetail(d) {
 	// the slowest report of the last minute, kept while the overlay is hidden too: a dip while driving is over before = can be pressed, so the overlay shows it afterwards
 	let worst = null;
 	const WORST_LINES = /^(\d+(\.\d)? ms a frame|GPU busy|compiling|uploads|new shaders|per frame|graphics side by part|zip|draw distance|people and traffic|slowest)/;
+	let benchText = '';		// the benchmark's progress or result, shown at the top while it runs and until the overlay is toggled
+	const benchShow = (text) => { benchText = text; el.style.display = 'block'; el.replaceChildren('BENCHMARK', Object.assign(document.createElement('small'), { textContent: text })); };
 	fpsCh.onmessage = (ev) => {
 		const d = ev.data;
+		if (d.benchProgress) { const b = d.benchProgress; benchShow('\n' + b.slot + ' / ' + b.of + ': ' + b.label + ' · about ' + b.secondsLeft + ' s left\nKeep driving around the city until it is done.'); return; }
+		if (d.benchResult) {
+			const rows = d.benchResult, base = rows[0], keep = {};
+			const fmt = (r) => r.label.padEnd(30) + (r.avgMs ? (1000 / r.avgMs).toFixed(1) + ' FPS' : '-').padStart(9) + (Math.round(r.avgMs) + ' ms').padStart(8) + ('worst ' + Math.round(r.worstMs) + ' ms').padStart(15) + (r.hitchesPerMin.toFixed(1) + ' hitches/min').padStart(18);
+			// kept: an alternative at least 5 % faster on average that does not hitch more (or hitches clearly less at the same speed)
+			for (const r of rows.slice(1)) if (r.param && r.frames > 30 && base.avgMs > 0 && ((r.avgMs < base.avgMs * 0.95 && r.hitchesPerMin <= base.hitchesPerMin * 1.1 + 0.5) || (r.avgMs < base.avgMs * 1.02 && r.hitchesPerMin < base.hitchesPerMin * 0.7 - 0.5))) keep[r.param[0]] = r.param[1];
+			let saved = {};
+			try { saved = JSON.parse(localStorage.getItem('gta5-tuned') || '{}'); Object.assign(saved, keep); localStorage.setItem('gta5-tuned', JSON.stringify(saved)); } catch (e) { /* not kept */ }
+			const kept = Object.keys(keep).length ? 'Switched on from your next reload: ' + rows.filter((r) => r.param && keep[r.param[0]] === r.param[1]).map((r) => r.label).join(', ') + '.' : 'Nothing beat the current settings clearly: they stay as they are.';
+			benchShow('\n' + rows.map(fmt).join('\n') + '\n\n' + kept + '\nReload the page to use it. (Press \\ again to copy this table; = hides it.)');
+			lastBench = rows.map(fmt).join('\n') + '\n' + kept;
+			return;
+		}
 		if (d.io) { lastIo = d.io; return; }
 		if (d.overlay !== undefined && d.overlay !== on) fpsCh.postMessage({ overlay: on });
 		d.io = lastIo;
 		const now = performance.now();
 		if (d.ms !== undefined && gameStarted && (!worst || d.ms > worst.d.ms || now - worst.t > 60000)) worst = { d, t: now };
-		if (!on) return;
+		if (!on || benchText) return;
 		if (d.ms === undefined) { el.textContent = Math.round(d.fps) + ' FPS'; return; }
 		let text = fpsDetail(d);
 		if (worst && worst.d !== d && worst.d.ms > d.ms * 1.3) {
@@ -528,12 +553,24 @@ function fpsDetail(d) {
 		}
 		el.replaceChildren(Math.round(d.fps) + ' FPS', Object.assign(document.createElement('small'), { textContent: text }));
 	};
+	let lastBench = '';
+	// the \ key: start the benchmark (or, once it is done, copy its table to paste somewhere)
+	addEventListener('keydown', (e) => {
+		if (!gameStarted || e.code !== 'Backslash' || e.ctrlKey || e.altKey || e.metaKey) return;
+		e.stopImmediatePropagation(); e.preventDefault();
+		if (e.repeat) return;
+		if (lastBench) { try { navigator.clipboard.writeText(lastBench); benchShow(benchText + '\n(copied)'); } catch (err) { /* no clipboard */ } return; }
+		if (benchText) return;		// running
+		benchShow('\nstarting... drive around the city for about 3 minutes');
+		fpsCh.postMessage({ benchStart: true });
+	}, true);
 	const isToggle = (e) => gameStarted && e.code === 'Equal' && !e.ctrlKey && !e.altKey && !e.metaKey;
 	addEventListener('keydown', (e) => {
 		if (!isToggle(e)) return;
 		e.stopImmediatePropagation(); e.preventDefault();
 		if (e.repeat) return;
 		on = !on;
+		if (lastBench) { benchText = ''; lastBench = ''; }		// the benchmark's table, once done, goes with the next toggle
 		fpsCh.postMessage({ overlay: on });
 		el.style.display = on ? 'block' : 'none';
 		if (on) el.textContent = '-- FPS';
@@ -735,6 +772,7 @@ function startEngine(local) {
 		mods: q.get('mods') !== null ? +q.get('mods') : preset.mods || 0,
 		waterDist: +(q.get('waterdist') || preset.waterDist || 0),
 		fastGap: q.get('fastgap') !== null ? +q.get('fastgap') : preset.fastGap || 0,		// ?fastgap=0: compile as usual while moving fast
+		pool: q.get('pool') === '0' ? '0' : '',		// ?pool=0: no reuse of freed textures and buffers (wgpu_worker.js POOL_ON)
 		ioMb: +(q.get('iomb') || 0),		// ?iomb=N: the game reads at most N MB a second from the zip once playing (opt-in)
 		cap: q.get('cap') !== null ? +q.get('cap') : +((document.getElementById('fpscap') || {}).value || 0),		// the frame rate choice (?cap=0: none)		// ?waterdist=0: the water's surface to the horizon
 		aheadWait: q.get('aheadwait') !== null ? +q.get('aheadwait') : preset.aheadWait || 0,		// ?aheadwait=0: play as soon as the first view is ready		// ?mods=0: every new shader prepared at once		// ?probes=1: the sky's light and the water's ripples every frame		// ?ui=1: the phone and other interface pictures redrawn every frame		// ?compiles=0: no limit on pipelines compiling at once		// ?rbevery=1: every read-back fetched fresh		// ?pop=2,4: at most 2 passers-by and 4 traffic cars (io_worker.js popcycle.dat); ?pop=0 the game's own numbers

@@ -597,7 +597,7 @@ function a2cModule(prog) {
 // New shader modules for draws, at most MOD_BUDGET a frame (?mods=N, the page's low presets: 2; 0 = no limit). A new area streaming in brings dozens of new shaders,
 // and Chrome's GPU process compiles each module on its command thread: one frame of 498 ms (2 fps) while driving on the N100 Chromebook, against 66 ms around it.
 // A draw whose shader has no module yet and no budget left this frame is skipped (its object appears a frame or a few later, as while its pipeline compiles).
-const MOD_BUDGET = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('mods') || 0) | 0);
+let MOD_BUDGET = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('mods') || 0) | 0);
 let modFrame = -1, modThisFrame = 0, modDeferred = 0;
 function shaderForDraw(sh) {
 	if (sh.program !== undefined || !MOD_BUDGET) return shaderProgram(sh);
@@ -947,7 +947,7 @@ let texBytesAlive = 0, texBytesPeak = 0, texCount = 0, bufBytesAlive = 0, bufByt
 // with the same description takes it from there. Its old contents do not matter: D3D leaves a new resource undefined and the game fills it. Writes into it are queued
 // after everything already submitted, so work still in flight reads the old contents; one used by the open encoder goes to the pool only after its submit.
 // TEX_POOL_BYTES at most (the oldest kinds dropped first); ?pool=0 turns it off.
-const POOL_ON = isNode ? process.env.WGPU_POOL === '1' : new URLSearchParams(self.location.search).get('pool') !== '0';
+let POOL_ON = isNode ? process.env.WGPU_POOL === '1' : new URLSearchParams(self.location.search).get('pool') !== '0';
 const TEX_POOL_BYTES = 320 << 20;		// (was 128 MB: driving still made ~9 textures and buffers a frame on the N100 Chromebook)
 const texPool = new Map();		// key -> [GPUTexture]
 let texPoolBytes = 0, texMade = 0, texReused = 0, bufMade = 0, bufReused = 0;
@@ -1185,7 +1185,7 @@ const keptWhy = new Float64Array(KEPT_WHY.length);
 // Behind the camera or off the screen (?frustum=1, the page's low presets): the box (in the object's space) through this draw's gWorld and the frame's view-projection; out when
 // all eight corners are behind the camera, or all beyond one edge of the screen (with a 10 % margin). The game leaves most of these out itself; this catches the rest
 // (its coarser tests, and objects it sends for the main view anyway).
-const FRUSTUM = isNode ? process.env.WGPU_FRUSTUM === '1' : new URLSearchParams(self.location.search).get('frustum') === '1';
+let FRUSTUM = isNode ? process.env.WGPU_FRUSTUM === '1' : new URLSearchParams(self.location.search).get('frustum') === '1';
 let frameVP = null, frustumCulled = 0;
 function frustumOut(bx) {
 	const W = chunkW, V = frameVP;
@@ -1215,7 +1215,7 @@ function frustumOut(bx) {
 // (trees 10 m), small things go at three times the size and decals on the ground are left out: driving and flying stream in new objects all the time, and fewer of them drawn means fewer made, uploaded and drawn.
 // A jump of more than 50 m (a cut, a respawn) is not counted as speed. Back to normal as soon as the camera slows down.
 const WATER_DIST = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('waterdist') || 0));
-const SPEED_CULL = isNode ? process.env.WGPU_SPEEDCULL === '1' : new URLSearchParams(self.location.search).get('speedcull') === '1';
+let SPEED_CULL = isNode ? process.env.WGPU_SPEEDCULL === '1' : new URLSearchParams(self.location.search).get('speedcull') === '1';
 const SPEED_FAST = 0.3;
 let camSpeed = 0, speedFast = false;
 function chunkCull(vsProg, psProg, inst) {
@@ -1295,7 +1295,7 @@ function chunkCull(vsProg, psProg, inst) {
 // of its camera is drawn, everything is once the camera has moved more than OCCL_MAX_MOVE metres since (a cut, a teleport) or the grid is older than OCCL_MAX_AGE frames,
 // and for smaller moves the box is widened by how far the nearest thing in front of it can have shifted on the screen (an object coming out from behind a corner).
 // Nothing is left out because of the grid that the grid's own frame drew: what was left out is not in it, and comes back as soon as a grid shows it uncovered.
-const OCCL = isNode ? process.env.WGPU_OCCL === '1' : new URLSearchParams(self.location.search).get('occl') === '1';
+let OCCL = isNode ? process.env.WGPU_OCCL === '1' : new URLSearchParams(self.location.search).get('occl') === '1';
 // OCCL_MAX_AGE: with the GPU fences answered at submit the game runs up to FRAME_SLOTS frames ahead of the GPU, and a grid comes back 3-5 frames after its frame (an N100
 // Chromebook's overlay said "depth too old" at 4); the camera-move limit and the widening by the shift of what is in front keep an older grid safe
 const OCCL_GRID = 64, OCCL_MAX_MOVE = 4, OCCL_MAX_AGE = 8, OCCL_REL = 1.02, OCCL_ABS = 0.3;
@@ -2475,13 +2475,13 @@ function compileSync(c, desc, vbReq) {
 // Compiles a draw asked for while playing, at most PLAY_COMPILES at once (?compiles=N; the page sets 1 on Fastest, 2 on Fast and Balanced, 0 = no limit): driving
 // streams in new objects fast, and dozens of pipelines compiling together in Chrome's GPU process held every frame behind them (5 fps while driving on the N100
 // Chromebook). The rest wait in compileQueue, first come first served; their draws are skipped until then, as while any compile runs.
-const PLAY_COMPILES = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('compiles') || 0) | 0);
+let PLAY_COMPILES = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('compiles') || 0) | 0);
 const compileQueue = [];
 let playCompiling = 0, compilesQueued = 0;
 // While the camera moves fast (speedFast) with ?fastgap=N (the page's low presets: 30), a pipeline compile starts at most every N frames and a new shader module
 // at most every N/3: flat out, new objects keep coming and one compile after another kept Chrome's GPU process busy (1-6 fps at top speed on the N100 Chromebook).
 // An object whose pipeline waits stays out until its turn or the camera slows down; everything already compiled draws as usual.
-const FAST_GAP = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('fastgap') || 0) | 0);
+let FAST_GAP = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('fastgap') || 0) | 0);
 let lastCompileFrame = -1000, lastFastModFrame = -1000;
 function compileAllowed(urgent) { return !FAST_GAP || !speedFast || presentCount - lastCompileFrame >= (urgent ? Math.max(1, (FAST_GAP / 3) | 0) : FAST_GAP); }		// people, vehicles, weapons: a third of the gap
 // What matters to play (people, vehicles, weapons: a mission car, a chasing police car, an enemy): never held back while moving fast, and ahead of the scenery in the queue.
@@ -3706,7 +3706,7 @@ function blockInfo(format) {
 // Read-backs the game repeats every frame (the same resource and region: exposure, luminance and the like) are copied fresh only every RB_EVERY frames; in between the
 // game gets the last copy at once, without a submit, a copy and a wait each (4 a frame on the N100 Chromebook, up to ~4 ms each). D3D games already read these back a few
 // frames late. ?rbevery=1 fetches every one fresh (the page sets 4 on Balanced, Fast and Fastest).
-const RB_EVERY = Math.max(1, (isNode ? +process.env.WGPU_RB_EVERY : +(new URLSearchParams(self.location.search).get('rbevery') || 0)) || 1);
+let RB_EVERY = Math.max(1, (isNode ? +process.env.WGPU_RB_EVERY : +(new URLSearchParams(self.location.search).get('rbevery') || 0)) || 1);
 const rbCache = new Map();		// key -> { frame, bytes: Uint8Array as written into the staging memory (packed rows), rows, rowBytes, d }
 let rbReused = 0, rbFirst = 0;
 function rbKey(p) { let k = ''; for (let i = 1; i < 15; i++) if (i < 9 || i > 10) k += u32[p + i] + ','; return k; }		// everything but the resource and the destination address
@@ -4142,9 +4142,59 @@ const nanHuntParam = !isNode && new URLSearchParams(self.location.search).get('n
 let shotAllRtDone = false;
 // A steady frame rate (?cap=N, the page's frame rate choice: Steady 20 by default on the low presets): each present waits for its slot, every 1000/N ms, so frames
 // come at an even pace instead of bursts and stalls (a Chromebook driving: 30, 10, 30). The game's own pace follows: it waits for this worker.
-const FRAME_CAP = isNode ? 0 : Math.max(0, Math.min(120, +(new URLSearchParams(self.location.search).get('cap') || 0)));
+let FRAME_CAP = isNode ? 0 : Math.max(0, Math.min(120, +(new URLSearchParams(self.location.search).get('cap') || 0)));
 let capNext = 0;
+// ---- the in-game benchmark (the page: the \ key) ------------------------------------------------------------------------------------------------------------
+// Each speed setting that can change while playing is switched for 10 s at a time (the first 2 s of each not counted), twice through, with the frame rate cap off,
+// and the frame times of each are compared: average, worst frame, frames over 150 ms (hitches). The page keeps what beat the current settings for the next load.
+// [label, URL parameter and value the page uses to keep it, apply(), the setting to put back]
+const BENCH_VARIANTS = [
+	['current settings', null, () => {}],
+	['no off-screen culling', ['frustum', '0'], () => { FRUSTUM = false; }],
+	['no hidden-object culling', ['occl', '0'], () => { OCCL = false; }],
+	['read-backs always fresh', ['rbevery', '1'], () => { RB_EVERY = 1; }],
+	['no new-shader budget', ['mods', '0'], () => { MOD_BUDGET = 0; }],
+	['2 compiles at once', ['compiles', '2'], () => { PLAY_COMPILES = 2; }],
+	['no texture/buffer reuse', ['pool', '0'], () => { POOL_ON = false; }],
+	['same draw distance at speed', ['speedcull', '0'], () => { SPEED_CULL = false; speedFast = false; }],
+	['no compile spacing at speed', ['fastgap', '0'], () => { FAST_GAP = 0; }],
+];
+const BENCH_SLOT = (isNode ? 0 : +(new URLSearchParams(self.location.search).get('benchslot') || 0)) || 10000, BENCH_SKIP = Math.min(2000, BENCH_SLOT / 5), BENCH_ROUNDS = 2;		// (?benchslot=ms: tests)
+let bench = null, benchLastT = 0;
+function benchSnapshot() { return { OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_COMPILES, POOL_ON, SPEED_CULL, FAST_GAP, FRAME_CAP }; }
+function benchRestore(v) { ({ OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_COMPILES, POOL_ON, SPEED_CULL, FAST_GAP, FRAME_CAP } = v); }
+function benchStart() {
+	if (bench) return;
+	bench = { saved: benchSnapshot(), slot: -1, t0: 0, stats: BENCH_VARIANTS.map(() => ({ n: 0, sum: 0, worst: 0, hitch: 0 })) };
+	FRAME_CAP = 0;
+	benchNext(performance.now());
+}
+function benchNext(now) {
+	bench.slot++;
+	const total = BENCH_VARIANTS.length * BENCH_ROUNDS;
+	benchRestore(bench.saved); FRAME_CAP = 0;
+	if (bench.slot >= total) { benchFinish(); return; }
+	const v = BENCH_VARIANTS[bench.slot % BENCH_VARIANTS.length];
+	v[2]();
+	bench.t0 = now;
+	if (fpsChannel) fpsChannel.postMessage({ benchProgress: { slot: bench.slot + 1, of: total, label: v[0], secondsLeft: Math.round((total - bench.slot) * BENCH_SLOT / 1000) } });
+}
+function benchFrame(now) {		// every present while the benchmark runs
+	const dt = now - benchLastT;
+	benchLastT = now;
+	if (now - bench.t0 >= BENCH_SLOT) { benchNext(now); return; }
+	if (now - bench.t0 < BENCH_SKIP || dt > 5000) return;
+	const st = bench.stats[bench.slot % BENCH_VARIANTS.length];
+	st.n++; st.sum += dt; if (dt > st.worst) st.worst = dt; if (dt > 150) st.hitch++;
+}
+function benchFinish() {
+	const rows = BENCH_VARIANTS.map((v, i) => { const st = bench.stats[i]; return { label: v[0], param: v[1], avgMs: st.n ? st.sum / st.n : 0, worstMs: st.worst, hitchesPerMin: st.sum ? st.hitch * 60000 / st.sum : 0, frames: st.n }; });
+	benchRestore(bench.saved);
+	bench = null;
+	if (fpsChannel) fpsChannel.postMessage({ benchResult: rows });
+}
 async function present(id) {
+	if (bench) benchFrame(performance.now());
 	if (compileQueue.length) compilePump();		// a compile held back while moving fast may start now
 	if (FRAME_CAP > 0) {
 		const iv = 1000 / FRAME_CAP, now = performance.now();
@@ -4225,7 +4275,7 @@ async function present(id) {
 	if (!isNode) {		// the page's FPS counter (index.html, '=' key): presented frames per second, twice a second, and where a frame's time went (per frame): this worker waiting
 		// for the game's commands (idle), waiting for the GPU (wait: a frame slot or a fence), working (the rest: translating draws), and how long the GPU had work (gpu, see gpuTrack)
 		const tn = performance.now();
-		if (!fpsChannel) { fpsChannel = new BroadcastChannel('game-fps'); fpsChannel.onmessage = (e) => { if (e.data && e.data.overlay !== undefined) overlayOn = !!e.data.overlay; }; }
+		if (!fpsChannel) { fpsChannel = new BroadcastChannel('game-fps'); fpsChannel.onmessage = (e) => { if (e.data && e.data.overlay !== undefined) overlayOn = !!e.data.overlay; if (e.data && e.data.benchStart) benchStart(); }; }
 		fpsOverlayN++;
 		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.modDef = modDeferred; ov.made = texMade + bufMade; ov.reusedRes = texReused + bufReused; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
 		else if (tn - fpsOverlayT >= 500) {
