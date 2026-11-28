@@ -2557,7 +2557,7 @@ function aheadStep() {
 	// once the world is shown, AHEAD_PLAY compiles at a time (1; the page's Fast and Fastest: 0, none): each runs on a thread of Chrome's GPU process, and on a 4-thread CPU
 	// three at once took cores the game and the GPU process itself need right then (a story mission loading its people and places). A pipeline not compiled ahead is
 	// compiled when first drawn, as always (its draws wait a few frames).
-	const inFlightMax = worldSent ? AHEAD_PLAY : AHEAD_MAX;
+	const inFlightMax = worldSent ? (speedFast ? 0 : AHEAD_PLAY) : AHEAD_MAX;		// while playing: never while moving fast (see FAST_GAP)
 	if (!inFlightMax) return;
 	while (aheadInFlight < inFlightMax && performance.now() - t0 < 3) {
 		if (aheadPos >= aheadList.length) {
