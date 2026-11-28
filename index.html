@@ -661,7 +661,7 @@ const LOW_ARGS = () => ['-textureQuality=0', '-pedVariety=0', '-vehicleVariety=0
 // two benchmark runs (+73 %, +109 %), and with the longer distance more of what is in range is off to the sides.
 // Benchmark: read-backs every 16th frame and the phone/map/sky pictures every 12th won two runs in a row on an N100 Chromebook (and three of the last four).
 // (read-backs every 32nd frame: +105 % in the next city run; fewer read-backs won at every step, 4 -> 8 -> 16 -> 32)
-const LOW_SPEED = { fastGap: 60, aheadWait: 300, mods: 0, probes: 12, speedCull: true, pop: '2,4', rbEvery: 32, compiles: 1, frustum: true, boxKb: 1024, ui: 12, args: LOW_ARGS, reflect: 60, effectsOff: true, chunk: '100,10,40', occl: false, fpsGoal: 50, aheadPlay: 0 };
+const LOW_SPEED = { texBudget: 4, fastGap: 60, aheadWait: 300, mods: 0, probes: 12, speedCull: true, pop: '2,4', rbEvery: 32, compiles: 1, frustum: true, boxKb: 1024, ui: 12, args: LOW_ARGS, reflect: 60, effectsOff: true, chunk: '100,10,40', occl: false, fpsGoal: 50, aheadPlay: 0 };
 const SKIP_LOW = 'grass,trees_lod,trees_camera_aligned,cable,decal_dirt,decal_glue,decal_shadow_only,vehicle_interior,vehicle_dash,vehicle_badges,vehicle_decal,clouds,ptfx_trail,vfx_decal';
 const LOW_ABOUT = 'at most 2 passers-by and 4 traffic cars around you (mission characters and cars are not affected), no grass, no far-away (still) trees, no power cables, dirt decals, clouds, tyre trails, car interiors (seats, dashboards) or decals on cars, the lowest world and effects; buildings and props drawn within 100 m of you (down to 40 m while the game is slow or you move fast, more when there is room), small things only up close (car wheels too), nothing that is hidden behind a building or a hill or behind the camera. People and cars are always drawn.';
 const QUALITY = {
@@ -827,6 +827,7 @@ function startEngine(local) {
 		waterDist: +(q.get('waterdist') || preset.waterDist || 0),
 		fastGap: q.get('fastgap') !== null ? +q.get('fastgap') : preset.fastGap || 0,		// ?fastgap=0: compile as usual while moving fast
 		pool: q.get('pool') === '0' ? '0' : '',
+		texBudget: q.get('texbudget') !== null ? +q.get('texbudget') : preset.texBudget || 0,		// ?texbudget=0: every texture made at once
 		autoBench: quality !== 'full' && q.get('autobench') !== '0',		// the benchmark runs by itself once a session while driving (?autobench=0: never)		// ?pool=0: no reuse of freed textures and buffers (wgpu_worker.js POOL_ON)
 		ioMb: +(q.get('iomb') || 0),		// ?iomb=N: the game reads at most N MB a second from the zip once playing (opt-in)
 		cap: q.get('cap') !== null ? +q.get('cap') : +((document.getElementById('fpscap') || {}).value || 0),		// the frame rate choice (?cap=0: none)		// ?waterdist=0: the water's surface to the horizon
