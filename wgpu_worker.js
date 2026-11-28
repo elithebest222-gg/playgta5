@@ -1481,12 +1481,12 @@ function occlHidden(bx) {
 // Interface pictures drawn into targets of their own (the phone's screen, and the like: Scaleform movies, ?ui=N, the page's low presets) are redrawn every UI_EVERY frames
 // the same way and keep their picture in between: an incoming call took 93 draws a frame on the N100 Chromebook. Only a target smaller than the presented picture
 // (never the frame itself, nor a full-screen one), drawn by Scaleform and blits ('im') only: any other effect drawing into it undoes that for good.
-const UI_EVERY = isNode ? +(process.env.WGPU_UI_EVERY || 1) : Math.max(1, Math.min(30, +(new URLSearchParams(self.location.search).get('ui') || 1) | 0));
+let UI_EVERY = isNode ? +(process.env.WGPU_UI_EVERY || 1) : Math.max(1, Math.min(30, +(new URLSearchParams(self.location.search).get('ui') || 1) | 0));
 // Small pictures the game redraws every frame though they change slowly (?probes=N, the page's low presets: 4): the sky drawn into a tiny target of its own (at most
 // 64x64: the sky's light for the ambient lighting, 5 passes and ~20 draws a frame on the N100 Chromebook; the cars' reflection map, cubemap_reflect, 3 passes) every N frames, the water's ripple simulation (waterTex* into
 // a target of at most 512x512, 3-4 passes) every N/2. Like the interface pictures: decided once the draw's effect is known, and anything else drawn into such a target
 // undoes it for good. t.thr: 'ui', 'sky' or 'wsim' for a target redrawn at a lower rate this way.
-const PROBE_EVERY = isNode ? +(process.env.WGPU_PROBES || 1) : Math.max(1, Math.min(30, +(new URLSearchParams(self.location.search).get('probes') || 1) | 0));
+let PROBE_EVERY = isNode ? +(process.env.WGPU_PROBES || 1) : Math.max(1, Math.min(30, +(new URLSearchParams(self.location.search).get('probes') || 1) | 0));
 let presentW = 0, presentH = 0, presentTex = null;
 function throttle(t, thr, every) { t.reflect = new Int32Array(6).fill(-1000000); t.thr = thr; t.ui = thr === 'ui'; t.every = every; t.reflect[0] = presentCount; }
 function waterReflection(t, slice, ps) {
@@ -4148,33 +4148,38 @@ let capNext = 0;
 // Each speed setting that can change while playing is switched for 10 s at a time (the first 2 s of each not counted), twice through, with the frame rate cap off,
 // and the frame times of each are compared: average, worst frame, frames over 150 ms (hitches). The page keeps what beat the current settings for the next load.
 // [label, URL parameter and value the page uses to keep it, apply(), the setting to put back]
-const BENCH_VARIANTS = [
-	['current settings', null, () => {}],
-	['no off-screen culling', ['frustum', '0'], () => { FRUSTUM = false; }],
-	['no hidden-object culling', ['occl', '0'], () => { OCCL = false; }],
-	['read-backs always fresh', ['rbevery', '1'], () => { RB_EVERY = 1; }],
-	['no new-shader budget', ['mods', '0'], () => { MOD_BUDGET = 0; }],
-	['2 compiles at once', ['compiles', '2'], () => { PLAY_COMPILES = 2; }],
-	['no texture/buffer reuse', ['pool', '0'], () => { POOL_ON = false; }],
-	['same draw distance at speed', ['speedcull', '0'], () => { SPEED_CULL = false; speedFast = false; }],
-	['no compile spacing at speed', ['fastgap', '0'], () => { FAST_GAP = 0; }],
-];
-const BENCH_SLOT = (isNode ? 0 : +(new URLSearchParams(self.location.search).get('benchslot') || 0)) || 10000, BENCH_SKIP = Math.min(2000, BENCH_SLOT / 5), BENCH_ROUNDS = 2;		// (?benchslot=ms: tests)
+// [label, URL parameter and value the page uses to keep it, apply()]: built from the settings as they are when it starts, so on/off ones are tried the other way, and the
+// amounts of what helped (read-back reuse, compile spacing at speed, interface and sky redraws) at other values that keep the game playable. Tried and lost on an N100
+// Chromebook (2 compiles at once, no texture/buffer reuse, no shorter distance at speed, read-backs always fresh) are left out.
+function benchVariants() {
+	const v = [['current settings', null, () => {}]];
+	v.push(FRUSTUM ? ['no off-screen culling', ['frustum', '0'], () => { FRUSTUM = false; }] : ['off-screen culling on', ['frustum', '1'], () => { FRUSTUM = true; }]);
+	v.push(OCCL ? ['no hidden-object culling', ['occl', '0'], () => { OCCL = false; }] : ['hidden-object culling on', ['occl', '1'], () => { OCCL = true; }]);
+	v.push(MOD_BUDGET ? ['no new-shader budget', ['mods', '0'], () => { MOD_BUDGET = 0; }] : ['new-shader budget 2 a frame', ['mods', '2'], () => { MOD_BUDGET = 2; }]);
+	if (RB_EVERY > 1 && RB_EVERY < 8) v.push(['read-backs every 8th frame', ['rbevery', '8'], () => { RB_EVERY = 8; }]);
+	if (FAST_GAP) {
+		if (FAST_GAP !== 60) v.push(['compile spacing at speed 60', ['fastgap', '60'], () => { FAST_GAP = 60; }]);
+		if (FAST_GAP !== 15) v.push(['compile spacing at speed 15', ['fastgap', '15'], () => { FAST_GAP = 15; }]);
+	}
+	if (UI_EVERY > 1 || PROBE_EVERY > 1) v.push(['phone, map, sky every 6th frame', ['uiprobes', '6'], () => { UI_EVERY = Math.max(UI_EVERY, 6); PROBE_EVERY = Math.max(PROBE_EVERY, 6); }]);
+	return v;
+}const BENCH_SLOT = (isNode ? 0 : +(new URLSearchParams(self.location.search).get('benchslot') || 0)) || 10000, BENCH_SKIP = Math.min(2000, BENCH_SLOT / 5), BENCH_ROUNDS = 2;		// (?benchslot=ms: tests)
 let bench = null, benchLastT = 0;
-function benchSnapshot() { return { OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_COMPILES, POOL_ON, SPEED_CULL, FAST_GAP, FRAME_CAP }; }
-function benchRestore(v) { ({ OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_COMPILES, POOL_ON, SPEED_CULL, FAST_GAP, FRAME_CAP } = v); }
+function benchSnapshot() { return { OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_COMPILES, POOL_ON, SPEED_CULL, FAST_GAP, FRAME_CAP, UI_EVERY, PROBE_EVERY }; }
+function benchRestore(v) { ({ OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_COMPILES, POOL_ON, SPEED_CULL, FAST_GAP, FRAME_CAP, UI_EVERY, PROBE_EVERY } = v); }
 function benchStart() {
 	if (bench) return;
-	bench = { saved: benchSnapshot(), slot: -1, t0: 0, stats: BENCH_VARIANTS.map(() => ({ n: 0, sum: 0, worst: 0, hitch: 0 })) };
+	const variants = benchVariants();
+	bench = { saved: benchSnapshot(), variants, slot: -1, t0: 0, stats: variants.map(() => ({ n: 0, sum: 0, worst: 0, hitch: 0 })) };
 	FRAME_CAP = 0;
 	benchNext(performance.now());
 }
 function benchNext(now) {
 	bench.slot++;
-	const total = BENCH_VARIANTS.length * BENCH_ROUNDS;
+	const total = bench.variants.length * BENCH_ROUNDS;
 	benchRestore(bench.saved); FRAME_CAP = 0;
 	if (bench.slot >= total) { benchFinish(); return; }
-	const v = BENCH_VARIANTS[bench.slot % BENCH_VARIANTS.length];
+	const v = bench.variants[bench.slot % bench.variants.length];
 	v[2]();
 	bench.t0 = now;
 	if (fpsChannel) fpsChannel.postMessage({ benchProgress: { slot: bench.slot + 1, of: total, label: v[0], secondsLeft: Math.round((total - bench.slot) * BENCH_SLOT / 1000) } });
@@ -4184,11 +4189,11 @@ function benchFrame(now) {		// every present while the benchmark runs
 	benchLastT = now;
 	if (now - bench.t0 >= BENCH_SLOT) { benchNext(now); return; }
 	if (now - bench.t0 < BENCH_SKIP || dt > 5000) return;
-	const st = bench.stats[bench.slot % BENCH_VARIANTS.length];
+	const st = bench.stats[bench.slot % bench.variants.length];
 	st.n++; st.sum += dt; if (dt > st.worst) st.worst = dt; if (dt > 150) st.hitch++;
 }
 function benchFinish() {
-	const rows = BENCH_VARIANTS.map((v, i) => { const st = bench.stats[i]; return { label: v[0], param: v[1], avgMs: st.n ? st.sum / st.n : 0, worstMs: st.worst, hitchesPerMin: st.sum ? st.hitch * 60000 / st.sum : 0, frames: st.n }; });
+	const rows = bench.variants.map((v, i) => { const st = bench.stats[i]; return { label: v[0], param: v[1], avgMs: st.n ? st.sum / st.n : 0, worstMs: st.worst, hitchesPerMin: st.sum ? st.hitch * 60000 / st.sum : 0, frames: st.n }; });
 	benchRestore(bench.saved);
 	bench = null;
 	if (fpsChannel) fpsChannel.postMessage({ benchResult: rows });

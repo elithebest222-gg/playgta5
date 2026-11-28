@@ -146,6 +146,8 @@ const q = new URLSearchParams(location.search);
 		const t = JSON.parse(localStorage.getItem('gta5-tuned') || '{}');
 		for (const [k, v] of Object.entries(t)) if (!q.has(k)) q.set(k, v);
 	} catch (e) { /* nothing kept */ }
+	// uiprobes=N (the benchmark's one switch for both): the interface pictures and the sky's light and ripples every N frames
+	if (q.has('uiprobes')) { for (const k of ['ui', 'probes']) if (!q.has(k)) q.set(k, q.get('uiprobes')); }
 })();
 // URL prefix of the runtime's scripts: this page's own folder (a GitHub Pages project site lives under /<repository>/). The original host served them from
 // /b/8b0b5899ed (index.php put the build id into that text).
