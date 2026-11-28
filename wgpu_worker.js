@@ -141,7 +141,7 @@ let noF32Filter = false, noD32S8 = false, noRG11 = false;
 let mem = null, memBuffer = null, i32 = null, u32 = null, f32 = null, u8 = null, ringBase = 0, ringSize = 0;
 let canvas = null, canvasCtx = null, canvasFormat = null, blit = null, canvasConfigured = false;
 let fpsChannel = null, fpsOverlayN = 0, fpsOverlayT = 0, overlayOn = false;		// overlayOn: the page shows the overlay ('=' key): only then are frames timed on the chip (gpuTiming)
-const ov = { idle: 0, wait: 0, pipe: 0, up: 0, draws: 0, gpu: 0, refl: 0, reflSkip: 0, merged: 0, reused: 0, noop: 0, culled: 0, chunkFrames: 0, mods: 0, pipes: 0, sized: 0, sizedK: 0, hidden: 0, passes: 0, submits: 0, bgs: 0, upBytes: 0, staged: 0, cpDef: 0, cpSplit: 0, rbReuse: 0, mips: 0, mipsSkipped: 0, kept: null, passDraw: 0, passProxy: 0, passClear: 0, wRb: 0, wOcc: 0, wFence: 0, rbN: 0, rbMs: 0, cmds: 0, fxSkipped: 0 };		// merged/reused/noop: the counters' values at the last report		// the frame-rate overlay's sums since its last report (present)
+const ov = { idle: 0, wait: 0, pipe: 0, up: 0, draws: 0, gpu: 0, refl: 0, reflSkip: 0, merged: 0, reused: 0, noop: 0, culled: 0, chunkFrames: 0, mods: 0, pipes: 0, sized: 0, sizedK: 0, hidden: 0, passes: 0, submits: 0, bgs: 0, upBytes: 0, staged: 0, cpDef: 0, cpSplit: 0, rbReuse: 0, rbFirst: 0, mips: 0, mipsSkipped: 0, kept: null, passDraw: 0, passProxy: 0, passClear: 0, wRb: 0, wOcc: 0, wFence: 0, rbN: 0, rbMs: 0, cmds: 0, fxSkipped: 0 };		// merged/reused/noop: the counters' values at the last report		// the frame-rate overlay's sums since its last report (present)
 const ovProgs = [];		// the programs drawn since the overlay's last report, each with its count in `ovN` (summed per effect for the report)
 // The GPU's share of a frame (the overlay's "GPU"): the time during which some submitted work is not finished yet, from the submit to the moment this worker learns that the
 // newest submit is done (its event loop gets a turn at least every 2 ms). It includes the GPU process's own work on the commands, so it is a little long, never short.
@@ -1504,6 +1504,7 @@ function stagedTextureUpload(o, mip, origin, data, bpr, rowsPerImage, w, h, d) {
 function uploadBuffer(id, offset, size, dataOff, noOverwrite) {
 	const o = objs.get(id);
 	if (!o) return;
+	o.rbFrom = null;
 	if (o.boxSeen) boxUploaded(o);		// its box (draw distance) is read again
 	if (o.shadow) { o.shadow.set(u8.subarray(dataOff, dataOff + size), offset); o.version++; }
 	if (debugDraw && o.gpu && !o.shadow) { if (!o.dbg) o.dbg = new Uint8Array(o.size); o.dbg.set(u8.subarray(dataOff, dataOff + size), offset); }
@@ -1526,6 +1527,7 @@ function uploadBuffer(id, offset, size, dataOff, noOverwrite) {
 function uploadTexture(id, mip, slice, x, y, z, w, h, d, bytesPerRow, rowsPerImage, size, dataOff) {
 	const o = objs.get(id);
 	if (!o) return;
+	o.rbFrom = null;
 	// a clear still waiting for this texture must happen before the new contents: recorded now, and the upload is then a copy recorded after it
 	const pend = pendingClears.length && pendingHas(id);
 	if (pend) flushPendingClears();
@@ -3101,6 +3103,7 @@ function copyThroughBuffer(s, ss, d, ds, w, h, hasBox, l, t, dx, dy) {
 function copyRegion(dstId, dstSub, dx, dy, dz, srcId, srcSub, hasBox, l, t, f, r, b, bk) {
 	const s = objs.get(srcId), d = objs.get(dstId);
 	if (!s || !d) return;
+	d.rbFrom = srcId + '.' + srcSub + '.' + dstSub + '.' + dx + '.' + dy + '.' + dz + (hasBox ? '.' + l + '.' + t + '.' + f + '.' + r + '.' + b + '.' + bk : '');		// what a read-back of it gets (rbCache key)
 	endPass();
 	if (s.kind === 'buffer') {
 		if (!s.gpu || !d.gpu) return;
@@ -3135,6 +3138,7 @@ function copyResource(dstId, srcId) {
 	if (!s || !d) return;
 	if (s.kind === 'buffer') { copyRegion(dstId, 0, 0, 0, 0, srcId, 0, 0, 0, 0, 0, 0, 0, 0); return; }
 	if (s.kind !== 'texture' || d.kind !== 'texture') return;
+	d.rbFrom = srcId + '.all';
 	endPass();
 	const mips = Math.min(s.desc.mipLevelCount, d.desc.mipLevelCount);
 	for (let mip = 0; mip < mips; mip++) {
@@ -3532,8 +3536,8 @@ function blockInfo(format) {
 // frames late. ?rbevery=1 fetches every one fresh (the page sets 4 on Balanced, Fast and Fastest).
 const RB_EVERY = Math.max(1, (isNode ? +process.env.WGPU_RB_EVERY : +(new URLSearchParams(self.location.search).get('rbevery') || 0)) || 1);
 const rbCache = new Map();		// key -> { frame, bytes: Uint8Array as written into the staging memory (packed rows), rows, rowBytes, d }
-let rbReused = 0;
-function rbKey(p) { let k = ''; for (let i = 0; i < 15; i++) if (i < 9 || i > 10) k += u32[p + i] + ','; return k; }		// everything but the destination address
+let rbReused = 0, rbFirst = 0;
+function rbKey(p) { let k = ''; for (let i = 1; i < 15; i++) if (i < 9 || i > 10) k += u32[p + i] + ','; return k; }		// everything but the resource and the destination address
 // Stale-while-refresh: a read-back with a copy already in rbCache gets that copy at once; when the copy is RB_EVERY frames old, a fresh one is recorded into the open
 // encoder without a submit of its own (it goes with the next one, usually the frame's present) and replaces the cached copy once mapped. Only the first read-back of
 // a resource and region waits for the GPU. On the N100 Chromebook each read-back's own submit and wait split the frame: reusing them took 77 ms frames to 55.
@@ -3560,7 +3564,9 @@ async function readback(p) {
 	const l = u32[p + 3], t = u32[p + 4], f = u32[p + 5], r = u32[p + 6], b = u32[p + 7], bk = u32[p + 8];
 	const addr = u32[p + 9] + u32[p + 10] * 4294967296, rowPitch = u32[p + 11], slicePitch = u32[p + 12], isBuf = u32[p + 13], size = u32[p + 14];
 	if (!src) return;
-	const key = RB_EVERY > 1 ? src.uid + ':' + rbKey(p) : null;
+	// a staging resource filled by a copy is known by what was copied into it (rbFrom: the source and region): the game may read the same data back through a new staging
+	// resource every frame, which a key by resource would never find again
+	const key = RB_EVERY > 1 ? (src.rbFrom ? 'f' + src.rbFrom : src.uid) + ':' + rbKey(p) : null;
 	const c = key ? rbCache.get(key) : null;
 	if (c) { rbServe(c, addr, rowPitch, slicePitch); rbReused++; }
 	if (c && (c.refreshing || presentCount - c.frame < RB_EVERY)) return;		// fresh enough, or a fresh copy is on its way
@@ -3601,7 +3607,7 @@ async function readback(p) {
 	}
 	// The first time: the copy is recorded into the open encoder, after the commands that produce the data, and that encoder is submitted at once (the engine maps the
 	// staging resource soon, often next frame, and deferring the submit to the present made it wait 50-300 ms).
-	flush('readback');
+	flush('readback'); rbFirst++;
 	await rb.mapAsync(GPUMapMode.READ);
 	const bytes = pack(new Uint8Array(rb.getMappedRange()));
 	rb.unmap(); releaseBuffer(rb, rbSize, MU);
@@ -4038,7 +4044,7 @@ async function present(id) {
 		const tn = performance.now();
 		if (!fpsChannel) { fpsChannel = new BroadcastChannel('game-fps'); fpsChannel.onmessage = (e) => { if (e.data && e.data.overlay !== undefined) overlayOn = !!e.data.overlay; }; }
 		fpsOverlayN++;
-		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
+		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
 		else if (tn - fpsOverlayT >= 500) {
 			const n = Math.max(1, fpsOverlayN), ms = (tn - fpsOverlayT) / n, busy = gpuBusyMs(tn), gpuPer = (busy - ov.gpu) / n;
 			const byEffect = new Map();
@@ -4052,7 +4058,7 @@ async function present(id) {
 				occl: OCCL, hidden: (occlCulled - ov.hidden) / n, occlOn: OCCL && occlActive(), occlWhy: OCCL ? occlStatus() : '',
 				// what the GPU process got per frame: passes begun, submits and why, copies recorded instead of submits, bind groups made, MB uploaded
 				passes: (passesBegun - ov.passes) / n, submits: (submits - ov.submits) / n, why: [...ovReasons].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, c]) => [k, c / n]),
-				staged: (stagedUploads + renamedBuffers - ov.staged) / n, cpDef: (copiesDeferred - ov.cpDef) / n, cpSplit: (copySplits - ov.cpSplit) / n, rbReuse: (rbReused - ov.rbReuse) / n, mips: (mipPassesRun - ov.mips) / n, mipsSkipped: (mipSkipped - ov.mipsSkipped) / n,
+				staged: (stagedUploads + renamedBuffers - ov.staged) / n, cpDef: (copiesDeferred - ov.cpDef) / n, cpSplit: (copySplits - ov.cpSplit) / n, rbReuse: (rbReused - ov.rbReuse) / n, rbFirst: (rbFirst - ov.rbFirst) / n, mips: (mipPassesRun - ov.mips) / n, mipsSkipped: (mipSkipped - ov.mipsSkipped) / n,
 				passDraw: (passDrawN - ov.passDraw) / n, passProxy: (passProxyN - ov.passProxy) / n, passClear: (passClearN - ov.passClear) / n,
 				cmds: (commandsRun - ov.cmds) / n, fxSkipped: (fxSkipped - ov.fxSkipped) / n, skipFx: SKIP_FX.join(','),
 				segs: [...segAgg].sort((a, b) => b[1].ms - a[1].ms).slice(0, 5).map(([r, e]) => [r, e.ms / n, e.n / n, e.p / n, e.d / n, e.pl / n, e.bg / n, e.rb / n / 1048576, e.vb / n, e.ib / n, e.ind / n, e.oq / n, e.up / n / 1048576, e.rd / n / 1048576]),
@@ -4064,7 +4070,7 @@ async function present(id) {
 				kept: KEPT_WHY.map((k, i) => [k, (keptWhy[i] - ov.kept[i]) / n]).filter((x) => x[1] >= 1).sort((a, b) => b[1] - a[1]).slice(0, 4), bgs: (bgCreated - ov.bgs) / n, mb: ov.upBytes / n / 1048576,
 				// shader modules and pipelines made per second: each is compiled by Chrome's GPU process (shown there only as "GPU busy"), many while new places stream in
 				newShaders: (shaderModuleCount - ov.mods) * 1000 / (tn - fpsOverlayT), newPipelines: (pipeCreates + aheadMade - ov.pipes) * 1000 / (tn - fpsOverlayT) });
-			ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear();
+			ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear();
 			fpsOverlayN = 0; fpsOverlayT = tn; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = 0; ov.gpu = busy; ov.draws = drawCount;
 		}
 	}
