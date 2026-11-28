@@ -110,6 +110,8 @@
 		<h2>Graphics</h2>
 		<div class="row"><select id="quality" aria-label="Graphics quality"></select></div>
 		<p class="hint" id="quality-about"></p>
+		<div class="row"><select id="fpscap" aria-label="Frame rate"><option value="20">Steady 20 FPS</option><option value="25">Steady 25 FPS</option><option value="30">Steady 30 FPS</option><option value="0">No cap (as fast as it goes)</option></select></div>
+		<p class="hint">A steady frame rate: frames come at an even pace instead of jumping between fast and slow. Pick the highest one that stays steady while you drive.</p>
 		<h2>Your game files</h2>
 		<div class="row">
 			<button id="resume" class="primary" hidden></button>
@@ -731,7 +733,8 @@ function startEngine(local) {
 		ui: +(q.get('ui') || preset.ui || 1),
 		probes: +(q.get('probes') || preset.probes || 1),
 		mods: q.get('mods') !== null ? +q.get('mods') : preset.mods || 0,
-		waterDist: +(q.get('waterdist') || preset.waterDist || 0),		// ?waterdist=0: the water's surface to the horizon
+		waterDist: +(q.get('waterdist') || preset.waterDist || 0),
+		cap: q.get('cap') !== null ? +q.get('cap') : +((document.getElementById('fpscap') || {}).value || 0),		// the frame rate choice (?cap=0: none)		// ?waterdist=0: the water's surface to the horizon
 		aheadWait: q.get('aheadwait') !== null ? +q.get('aheadwait') : preset.aheadWait || 0,		// ?aheadwait=0: play as soon as the first view is ready		// ?mods=0: every new shader prepared at once		// ?probes=1: the sky's light and the water's ripples every frame		// ?ui=1: the phone and other interface pictures redrawn every frame		// ?compiles=0: no limit on pipelines compiling at once		// ?rbevery=1: every read-back fetched fresh		// ?pop=2,4: at most 2 passers-by and 4 traffic cars (io_worker.js popcycle.dat); ?pop=0 the game's own numbers
 		skipFx: q.get('skipfx') !== null ? (q.get('skipfx') === 'none' ? '' : q.get('skipfx')) : preset.skipFx || '',
 		// the draw distance follows the frame rate (wgpu_worker.js CHUNK_AUTO): the target frame time in ms; ?fpsgoal=0 keeps it fixed, ?fpsgoal=45 aims at 45 fps
@@ -1452,6 +1455,13 @@ if (folderMode && !canPickDir) $('pick-hint').append(' With a folder, your brows
 	sel.value = quality;
 	show();
 	sel.onchange = () => { quality = sel.value; show(); try { localStorage.setItem('gta5-quality', quality); } catch (e) { /* not remembered */ } };
+	// the frame rate choice: remembered; until one is made, Steady 20 on the low presets and no cap on Full
+	const capSel = document.getElementById('fpscap');
+	if (capSel) {
+		let saved = null; try { saved = localStorage.getItem('gta5-fpscap'); } catch (e) { /* none */ }
+		capSel.value = saved !== null && [...capSel.options].some((o) => o.value === saved) ? saved : (quality === 'full' ? '0' : '20');
+		capSel.onchange = () => { try { localStorage.setItem('gta5-fpscap', capSel.value); } catch (e) { /* not remembered */ } };
+	}
 }
 const browserChecked = checkBrowser();
 </script>
