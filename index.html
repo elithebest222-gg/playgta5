@@ -538,9 +538,22 @@ function fpsDetail(d) {
 				const bm = r.baseAvgMs || base.avgMs, bh = r.baseAvgMs ? r.baseHitchesPerMin : base.hitchesPerMin;
 				if (r.param && r.frames > 30 && bm > 0 && ((r.avgMs < bm * 0.95 && r.hitchesPerMin <= bh * 1.1 + 0.5) || (r.avgMs < bm * 1.02 && r.hitchesPerMin < bh * 0.7 - 0.5))) keep[r.param[0]] = r.param[1];
 			}
-			let saved = {};
-			try { saved = JSON.parse(localStorage.getItem('gta5-tuned') || '{}'); Object.assign(saved, keep); localStorage.setItem('gta5-tuned', JSON.stringify(saved)); } catch (e) { /* not kept */ }
-			const kept = Object.keys(keep).length ? 'Switched on from your next reload: ' + rows.filter((r) => r.param && keep[r.param[0]] === r.param[1]).map((r) => r.label).join(', ') + '.' : 'Nothing beat the current settings clearly: they stay as they are.';
+			// A single 10 s slot while driving is noisy (one setting measured -34 % in one run and +73 % in the next on an N100 Chromebook): a variant is switched on only once
+			// it has won in two runs (gta5-benchwins counts wins per parameter=value; a run where it does not win resets its count).
+			let saved = {}, wins = {};
+			const confirmed = [], pending = [];
+			try { saved = JSON.parse(localStorage.getItem('gta5-tuned') || '{}'); wins = JSON.parse(localStorage.getItem('gta5-benchwins') || '{}'); } catch (e) { /* none */ }
+			for (const r of rows.slice(1)) {
+				if (!r.param) continue;
+				const key = r.param[0] + '=' + r.param[1];
+				if (keep[r.param[0]] === r.param[1]) {
+					wins[key] = (wins[key] || 0) + 1;
+					if (wins[key] >= 2) { saved[r.param[0]] = r.param[1]; confirmed.push(r.label); delete wins[key]; } else pending.push(r.label);
+				} else delete wins[key];
+			}
+			try { localStorage.setItem('gta5-tuned', JSON.stringify(saved)); localStorage.setItem('gta5-benchwins', JSON.stringify(wins)); } catch (e) { /* not kept */ }
+			const kept = (confirmed.length ? 'Won twice, switched on from your next reload: ' + confirmed.join(', ') + '.' : 'Nothing has won twice yet: settings unchanged.') +
+				(pending.length ? '\nWon this run (switched on if it wins the next run too): ' + pending.join(', ') + '.' : '');
 			benchShow('\n' + rows.map(fmt).join('\n') + '\n\n' + kept + '\nReload the page to use it. (Press \\ again to copy this table; = hides it.)');
 			lastBench = rows.map(fmt).join('\n') + '\n' + kept;
 			return;
