@@ -4114,7 +4114,16 @@ const shotPrefix = isNode ? (process.env.WGPU_SHOT_PREFIX || 'D:/wasm_tmp/shot_'
 const shotAllRt = !isNode && new URLSearchParams(self.location.search).get('shotrt') === '1';		// the page's ?shotrt=1 (with ?shot=N): see present()
 const nanHuntParam = !isNode && new URLSearchParams(self.location.search).get('nanhunt') === '1';		// the page's ?nanhunt=1: the NaN hunt alone, 10 s after the world shows, its findings on the page
 let shotAllRtDone = false;
+// A steady frame rate (?cap=N, the page's frame rate choice: Steady 20 by default on the low presets): each present waits for its slot, every 1000/N ms, so frames
+// come at an even pace instead of bursts and stalls (a Chromebook driving: 30, 10, 30). The game's own pace follows: it waits for this worker.
+const FRAME_CAP = isNode ? 0 : Math.max(0, Math.min(120, +(new URLSearchParams(self.location.search).get('cap') || 0)));
+let capNext = 0;
 async function present(id) {
+	if (FRAME_CAP > 0) {
+		const iv = 1000 / FRAME_CAP, now = performance.now();
+		if (capNext - now > 1) await new Promise((r) => setTimeout(r, capNext - now));
+		capNext = Math.max(performance.now(), capNext) + iv;		// the next slot: one interval after this present (a late frame does not make the next ones rush)
+	}
 	const t = objs.get(id);
 	if (t && t.desc) { presentTex = t; presentW = t.desc.size.width; presentH = t.desc.size.height; }
 	if (t && canvasCtx) {
