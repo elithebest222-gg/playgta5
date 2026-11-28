@@ -307,7 +307,7 @@ function flush(reason) {
 	if (encoder) { device.queue.submit([encoder.finish()]); encoder = null; onSubmitted(); submits++; counterSlot = 0; if (!isNode) { gpuTrack(); if (overlayOn) segTrack(reason || 'other'); } }
 	upStage.off = 0;		// staging writes from now on land after this submit's copies
 	if (renameRetired.length) renameRelease();
-	if (deferredDestroys.length) { for (const g of deferredDestroys) g.destroy(); deferredDestroys = []; }
+	if (deferredDestroys.length) { for (const g of deferredDestroys) { if (g.poolTex) poolTexture(g.poolTex); else if (g.poolBuf) poolBuffer(g.poolBuf, g.bytes); else g.destroy(); } deferredDestroys = []; }
 	if (resolves) mapResolves(resolves);
 	if (rbRefreshes.length && !encoder) rbMapRefreshes();		// the read-back refreshes this submit carried
 	if (boxes) boxRead(boxes);
@@ -927,6 +927,40 @@ let lastPresentT = 0, spikes = [], spikeCount = 0, frameMax = 0, over25 = 0;
 let pipeMs = 0, pipeCreates = 0, pipeCreates0 = 0, busyMs = 0, idleMs = 0, shaderModuleCount = 0, fpsT0 = 0, fpsCount0 = 0, fpsDraw0 = 0;
 let texBytesAlive = 0, texBytesPeak = 0, texCount = 0, bufBytesAlive = 0, bufBytesPeak = 0;
 
+// ---- textures and buffers reused instead of made anew ----------------------------------------------------------------------------------------------------------
+// Moving fast (a fast car, flying) the game streams objects in and out all the time: each texture and buffer it frees was destroyed and each new one made from scratch,
+// and Chrome's GPU process allocates (and clears) the memory of every one. On the N100 Chromebook a frame at speed took 136 ms of the GPU process against ~47 ms for the
+// same drawing standing still. A freed texture now goes to texPool (by its exact description) and a freed buffer to the rename pool (by size and usage), and a new one
+// with the same description takes it from there. Its old contents do not matter: D3D leaves a new resource undefined and the game fills it. Writes into it are queued
+// after everything already submitted, so work still in flight reads the old contents; one used by the open encoder goes to the pool only after its submit.
+// TEX_POOL_BYTES at most (the oldest kinds dropped first); ?pool=0 turns it off.
+const POOL_ON = isNode ? process.env.WGPU_POOL === '1' : new URLSearchParams(self.location.search).get('pool') !== '0';
+const TEX_POOL_BYTES = 128 << 20;
+const texPool = new Map();		// key -> [GPUTexture]
+let texPoolBytes = 0, texMade = 0, texReused = 0, bufMade = 0, bufReused = 0;
+function texPoolKey(desc) { return desc.format + '|' + desc.size.width + 'x' + desc.size.height + 'x' + desc.size.depthOrArrayLayers + '|' + desc.mipLevelCount + '|' + desc.sampleCount + '|' + desc.dimension + '|' + desc.usage + '|' + (desc.viewFormats ? desc.viewFormats.join(',') : ''); }
+function poolTexture(o) {		// o: the texture object being freed (its GPUTexture can be given out again)
+	if (!POOL_ON || !o.desc) { o.tex.destroy(); return; }
+	const bytes = o.bytes || 0;
+	if (bytes > TEX_POOL_BYTES / 4) { o.tex.destroy(); return; }
+	while (texPoolBytes + bytes > TEX_POOL_BYTES && texPool.size) {		// make room: the kind put in longest ago goes
+		const [k, l] = texPool.entries().next().value;
+		const g = l.shift(); if (g) { g.destroy(); texPoolBytes -= g.__bytes || 0; }
+		if (!l.length) texPool.delete(k);
+	}
+	const key = texPoolKey(o.desc);
+	let l = texPool.get(key);
+	if (!l) texPool.set(key, l = []);
+	o.tex.__bytes = bytes;
+	l.push(o.tex); texPoolBytes += bytes;
+}
+function poolBuffer(g, bytes) {
+	if (!POOL_ON || renamePoolBytes + bytes > RENAME_POOL_BYTES) { g.destroy(); return; }
+	const key = bytes + '|' + g.usage;
+	let l = renamePool.get(key);
+	if (!l) renamePool.set(key, l = []);
+	l.push(g); renamePoolBytes += bytes;
+}
 function createTexture(id, dim, w, h, d, mips, arraySize, dxgi, bind, samples) {
 	const m = mapFormat(dxgi, bind);
 	let usage = GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
@@ -941,8 +975,10 @@ function createTexture(id, dim, w, h, d, mips, arraySize, dxgi, bind, samples) {
 	};
 	if (samples > 1) desc.usage &= ~(GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.STORAGE_BINDING);
 	if (m.views) desc.viewFormats = m.views.filter((v) => !v.startsWith('bc') || device.features.has('texture-compression-bc'));
-	const tex = device.createTexture(desc);
+	const pk = texPoolKey(desc), pl = texPool.get(pk), pooled = pl && pl.pop();
+	const tex = pooled || device.createTexture(desc);
 	const bytes = textureBytes(desc);
+	if (pooled) { texPoolBytes -= bytes; texReused++; } else texMade++;
 	texBytesAlive += bytes; texCount++;
 	if (texBytesAlive > texBytesPeak) texBytesPeak = texBytesAlive;
 	// a square 6-layer render target is a cube map the game renders every frame (the environment reflections): see REFLECT_EVERY
@@ -1470,7 +1506,9 @@ function createBuffer(id, size, bind, misc, stride) {
 	if (misc & 0x10) usage |= GPUBufferUsage.INDIRECT;		// D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS
 	if ((bind & (1 | 2 | 8 | 0x80)) || (misc & 0x10)) {
 		o.bytes = Math.max(4, (size + 3) & ~3);		// the GPU buffer's size (per-draw code reads this: GPUBuffer.size is a native getter, ~5 % of the worker read per draw)
-		o.gpu = device.createBuffer({ size: o.bytes, usage });
+		const pl = POOL_ON ? renamePool.get(o.bytes + '|' + usage) : null, pooled = pl && pl.pop();
+		if (pooled) { renamePoolBytes -= o.bytes; bufReused++; } else bufMade++;
+		o.gpu = pooled || device.createBuffer({ size: o.bytes, usage });
 		bufBytesAlive += o.bytes;
 		if (bufBytesAlive > bufBytesPeak) bufBytesPeak = bufBytesAlive;
 	}
@@ -1510,7 +1548,7 @@ function stagedBufferUpload(o, offset, size, dataOff) {
 // A vertex or index buffer (nothing else: bind groups hold the others) whose whole contents are replaced while this encoder uses it gets a fresh GPU buffer instead
 // (renamed, as D3D drivers do for a DISCARD map): the draws recorded so far keep the old one, the upload goes into the new one, and no copy or pass break is needed.
 // Old buffers go back to a pool once the GPU is done with them (RENAME_POOL_BYTES at most kept).
-const RENAME_POOL_BYTES = 64 << 20;
+const RENAME_POOL_BYTES = 96 << 20;
 const renamePool = new Map();		// 'bytes|usage' -> [GPUBuffer]
 let renameRetired = [], renamePoolBytes = 0, renamedBuffers = 0;
 function renamable(o) { return (o.bind & 3) !== 0 && (o.bind & (4 | 8 | 0x10 | 0x80)) === 0 && (o.misc & 0x10) === 0 && !o.counter; }
@@ -4115,7 +4153,7 @@ async function present(id) {
 		const tn = performance.now();
 		if (!fpsChannel) { fpsChannel = new BroadcastChannel('game-fps'); fpsChannel.onmessage = (e) => { if (e.data && e.data.overlay !== undefined) overlayOn = !!e.data.overlay; }; }
 		fpsOverlayN++;
-		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
+		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.made = texMade + bufMade; ov.reusedRes = texReused + bufReused; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
 		else if (tn - fpsOverlayT >= 500) {
 			const n = Math.max(1, fpsOverlayN), ms = (tn - fpsOverlayT) / n, busy = gpuBusyMs(tn), gpuPer = (busy - ov.gpu) / n;
 			const byEffect = new Map();
@@ -4134,6 +4172,7 @@ async function present(id) {
 				cmds: (commandsRun - ov.cmds) / n, fxSkipped: (fxSkipped - ov.fxSkipped) / n, skipFx: SKIP_FX.join(','),
 				segs: [...segAgg].sort((a, b) => b[1].ms - a[1].ms).slice(0, 5).map(([r, e]) => [r, e.ms / n, e.n / n, e.p / n, e.d / n, e.pl / n, e.bg / n, e.rb / n / 1048576, e.vb / n, e.ib / n, e.ind / n, e.oq / n, e.up / n / 1048576, e.rd / n / 1048576]),
 				rbBig: rbBig / 1048576,
+				made: (texMade + bufMade - (ov.made || 0)) / n, reusedRes: (texReused + bufReused - (ov.reusedRes || 0)) / n,
 				compQ: compileQueue.length / 3, compiling: playCompiling, offScreen: (frustumCulled - (ov.frustum || 0)) / n,
 				passTop: [...passHist].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k2, c]) => [k2, c / n]), depthLoads: depthLoadVariants,
 				// what the game sat waiting for (ms a frame this worker was idle with each kind of GPU answer outstanding), read-backs a frame and how long each took
@@ -4142,7 +4181,7 @@ async function present(id) {
 				kept: KEPT_WHY.map((k, i) => [k, (keptWhy[i] - ov.kept[i]) / n]).filter((x) => x[1] >= 1).sort((a, b) => b[1] - a[1]).slice(0, 4), bgs: (bgCreated - ov.bgs) / n, mb: ov.upBytes / n / 1048576,
 				// shader modules and pipelines made per second: each is compiled by Chrome's GPU process (shown there only as "GPU busy"), many while new places stream in
 				newShaders: (shaderModuleCount - ov.mods) * 1000 / (tn - fpsOverlayT), newPipelines: (pipeCreates + aheadMade - ov.pipes) * 1000 / (tn - fpsOverlayT) });
-			ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear();
+			ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.made = texMade + bufMade; ov.reusedRes = texReused + bufReused; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear();
 			fpsOverlayN = 0; fpsOverlayT = tn; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = busy; ov.draws = drawCount;
 		}
 	}
@@ -4243,8 +4282,8 @@ async function runCommands(tail, head) {
 				// used by commands of this encoder: destroyed right after its submit (a destroyed resource cannot be submitted; this used to submit at once, one submit per
 				// streamed-out object that was drawn this frame)
 				const later = usedInEncoder.has(o);
-				if (o.tex) { if (later) deferredDestroys.push(o.tex); else o.tex.destroy(); texBytesAlive -= o.bytes || 0; texCount--; }
-				if (o.gpu) { if (later) deferredDestroys.push(o.gpu); else o.gpu.destroy(); bufBytesAlive -= o.bytes || 0; }
+				if (o.tex) { if (later) deferredDestroys.push({ poolTex: o }); else poolTexture(o); texBytesAlive -= o.bytes || 0; texCount--; }
+				if (o.gpu) { if (later) deferredDestroys.push({ poolBuf: o.gpu, bytes: o.bytes }); else poolBuffer(o.gpu, o.bytes); bufBytesAlive -= o.bytes || 0; }
 				objs.delete(u32[p]);
 			}
 			break;
