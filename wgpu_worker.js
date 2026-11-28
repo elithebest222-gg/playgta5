@@ -948,7 +948,7 @@ let texBytesAlive = 0, texBytesPeak = 0, texCount = 0, bufBytesAlive = 0, bufByt
 // after everything already submitted, so work still in flight reads the old contents; one used by the open encoder goes to the pool only after its submit.
 // TEX_POOL_BYTES at most (the oldest kinds dropped first); ?pool=0 turns it off.
 let POOL_ON = isNode ? process.env.WGPU_POOL === '1' : new URLSearchParams(self.location.search).get('pool') !== '0';
-const TEX_POOL_BYTES = 320 << 20;		// (was 128 MB: driving still made ~9 textures and buffers a frame on the N100 Chromebook)
+const TEX_POOL_BYTES = 128 << 20;		// (320 MB froze heavy moments on an 8 GB Chromebook: the graphics share its memory)		// (was 128 MB: driving still made ~9 textures and buffers a frame on the N100 Chromebook)
 const texPool = new Map();		// key -> [GPUTexture]
 let texPoolBytes = 0, texMade = 0, texReused = 0, bufMade = 0, bufReused = 0;
 function texPoolKey(desc) { return desc.format + '|' + desc.size.width + 'x' + desc.size.height + 'x' + desc.size.depthOrArrayLayers + '|' + desc.mipLevelCount + '|' + desc.sampleCount + '|' + desc.dimension + '|' + desc.usage + '|' + (desc.viewFormats ? desc.viewFormats.join(',') : ''); }
@@ -981,7 +981,7 @@ function poolBuffer(g, bytes) {
 // textures are not all made yet is skipped that frame (its object appears a frame or two later), and a texture streamed in and out again before it is drawn costs
 // nothing. Anything else that touches a texture (copies, mipmaps, read-backs) makes it on the spot: its `tex` is a getter until then. At most LAZY_MAX bytes are held.
 const TEX_BUDGET = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('texbudget') || 0) | 0);
-const LAZY_MAX = 256 << 20;
+const LAZY_MAX = 96 << 20;		// uploads held for textures not made yet (more is made at once)
 let lazyLive = 0, lazyHeld = 0, lazyFrame = -1, lazyThisFrame = 0, lazyMadeN = 0, lazyNeverN = 0, lazyWaits = 0;
 function texMaterialize(o) {
 	const lz = o.lazy;
@@ -1642,7 +1642,7 @@ function stagedBufferUpload(o, offset, size, dataOff) {
 // A vertex or index buffer (nothing else: bind groups hold the others) whose whole contents are replaced while this encoder uses it gets a fresh GPU buffer instead
 // (renamed, as D3D drivers do for a DISCARD map): the draws recorded so far keep the old one, the upload goes into the new one, and no copy or pass break is needed.
 // Old buffers go back to a pool once the GPU is done with them (RENAME_POOL_BYTES at most kept).
-const RENAME_POOL_BYTES = 192 << 20;
+const RENAME_POOL_BYTES = 96 << 20;
 const renamePool = new Map();		// 'bytes|usage' -> [GPUBuffer]
 let renameRetired = [], renamePoolBytes = 0, renamedBuffers = 0;
 function renamable(o) { return (o.bind & 3) !== 0 && (o.bind & (4 | 8 | 0x10 | 0x80)) === 0 && (o.misc & 0x10) === 0 && !o.counter; }
