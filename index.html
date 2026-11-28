@@ -102,7 +102,7 @@
 <div id="toast"></div>
 <div id="setup">
 	<div class="card">
-		<p class="brand">GN-MATH · Elijah Whisler</p>
+		<p class="brand">GN-MATH &amp; VEXO-GN / Elijah Whisler &amp; Ayden Romero</p>
 		<h1>GTA V Browser</h1>
 		<p class="lead">The game runs entirely in your browser, from <b>your own copy</b> of the game files as a <code>.zip</code> (about 19.7 GB). This site does not host any game files.</p>
 		<h2>Your browser</h2>
@@ -112,6 +112,7 @@
 		<p class="hint" id="quality-about"></p>
 		<div class="row"><select id="fpscap" aria-label="Frame rate"><option value="20">Steady 20 FPS</option><option value="25">Steady 25 FPS</option><option value="30">Steady 30 FPS</option><option value="0">No cap (as fast as it goes)</option></select></div>
 		<p class="hint">A steady frame rate: frames come at an even pace instead of jumping between fast and slow. Pick the highest one that stays steady while you drive.</p>
+		<div class="row"><select id="sens" aria-label="Mouse sensitivity"><option value="1">Mouse sensitivity 1x</option><option value="1.5">Mouse sensitivity 1.5x</option><option value="2">Mouse sensitivity 2x</option><option value="3">Mouse sensitivity 3x</option></select></div>
 		<h2>Your game files</h2>
 		<div class="row">
 			<button id="resume" class="primary" hidden></button>
@@ -160,7 +161,8 @@ const postLog = (text) => { if (remoteLog) fetch('/log', { method: 'POST', body:
 const hud = document.getElementById('hud');
 let gameStarted = false;		// the player's folder has been read and the engine started (the setup screen is gone)
 let popWanted = '', popInfo = null;
-let gameKey = null;		// (code, down): presses a key for the engine, set by installInput
+let gameKey = null;
+let mouseSens = 2;		// the mouse's movement times this while the pointer is captured (the setup screen's Mouse sensitivity; ?sens=N)		// (code, down): presses a key for the engine, set by installInput
 if (q.get('drivetest') === '1') window.__driveTest = { started: () => { gameStarted = true; }, keys: (f) => { gameKey = f; } };		// (tests of the benchmark's driver only)		// the people and traffic limit asked for (?pop / the preset) and what io_worker.js reported once it capped the population table
 // Crash reports from the engine threads (prejs.js __crash, loader.js onAbort/onExit): shown in the bottom-left line with a hint when it looks like memory, and posted to the host's log
 // only with ?log=1 (at most 3 per page, ~10 KB each; they were always posted until 2026-10-06, when 10,000 visitors a day made 5,500 posts and a log file per visitor). A normal exit does not report.
@@ -995,11 +997,16 @@ function installInput(memory, block) {
 	addEventListener('mouseup', (e) => { Atomics.and(w, BTN, ~(1 << [0, 2, 1, 3, 4][e.button])); });
 	addEventListener('contextmenu', (e) => e.preventDefault());
 	document.addEventListener('pointerlockchange', () => { trace('pointer lock ' + (locked() ? 'on' : 'off')); Atomics.store(w, LOCKED, locked() ? 1 : 0); });
+	let sensRx = 0, sensRy = 0;
 	addEventListener('mousemove', (e) => {
 		const r = canvas.getBoundingClientRect();
 		if (locked()) {
-			Atomics.add(w, DX, e.movementX);
-			Atomics.add(w, DY, e.movementY);
+			// scaled by the sensitivity; the fractions carried over, so slow movements stay smooth
+			sensRx += e.movementX * mouseSens; sensRy += e.movementY * mouseSens;
+			const mx = Math.trunc(sensRx), my = Math.trunc(sensRy);
+			sensRx -= mx; sensRy -= my;
+			Atomics.add(w, DX, mx);
+			Atomics.add(w, DY, my);
 			const x = Math.max(0, Math.min(W - 1, Atomics.load(w, MX) + e.movementX));
 			const y = Math.max(0, Math.min(H - 1, Atomics.load(w, MY) + e.movementY));
 			Atomics.store(w, MX, x);
@@ -1556,6 +1563,14 @@ if (folderMode && !canPickDir) $('pick-hint').append(' With a folder, your brows
 	show();
 	sel.onchange = () => { quality = sel.value; show(); try { localStorage.setItem('gta5-quality', quality); } catch (e) { /* not remembered */ } };
 	// the frame rate choice: remembered; until one is made, Steady 20 on the low presets and no cap on Full
+	// the mouse sensitivity: remembered; 2x until chosen
+	const sensSel = document.getElementById('sens');
+	if (sensSel) {
+		let saved = null; try { saved = localStorage.getItem('gta5-sens'); } catch (e) { /* none */ }
+		sensSel.value = q.get('sens') || (saved !== null && [...sensSel.options].some((o) => o.value === saved) ? saved : '2');
+		mouseSens = +sensSel.value || 2;
+		sensSel.onchange = () => { mouseSens = +sensSel.value || 2; try { localStorage.setItem('gta5-sens', sensSel.value); } catch (e) { /* not remembered */ } };
+	}
 	const capSel = document.getElementById('fpscap');
 	if (capSel) {
 		let saved = null; try { saved = localStorage.getItem('gta5-fpscap'); } catch (e) { /* none */ }
