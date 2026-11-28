@@ -1465,14 +1465,14 @@ function occlHidden(bx) {
 // (never the frame itself, nor a full-screen one), drawn by Scaleform and blits ('im') only: any other effect drawing into it undoes that for good.
 const UI_EVERY = isNode ? +(process.env.WGPU_UI_EVERY || 1) : Math.max(1, Math.min(30, +(new URLSearchParams(self.location.search).get('ui') || 1) | 0));
 // Small pictures the game redraws every frame though they change slowly (?probes=N, the page's low presets: 4): the sky drawn into a tiny target of its own (at most
-// 64x64: the sky's light for the ambient lighting, 5 passes and ~20 draws a frame on the N100 Chromebook) every N frames, the water's ripple simulation (waterTex* into
+// 64x64: the sky's light for the ambient lighting, 5 passes and ~20 draws a frame on the N100 Chromebook; the cars' reflection map, cubemap_reflect, 3 passes) every N frames, the water's ripple simulation (waterTex* into
 // a target of at most 512x512, 3-4 passes) every N/2. Like the interface pictures: decided once the draw's effect is known, and anything else drawn into such a target
 // undoes it for good. t.thr: 'ui', 'sky' or 'wsim' for a target redrawn at a lower rate this way.
 const PROBE_EVERY = isNode ? +(process.env.WGPU_PROBES || 1) : Math.max(1, Math.min(30, +(new URLSearchParams(self.location.search).get('probes') || 1) | 0));
 let presentW = 0, presentH = 0, presentTex = null;
 function throttle(t, thr, every) { t.reflect = new Int32Array(6).fill(-1000000); t.thr = thr; t.ui = thr === 'ui'; t.every = every; t.reflect[0] = presentCount; }
 function waterReflection(t, slice, ps) {
-	const kind = ps.reflKind || (ps.reflKind = /water_?reflection/i.test(ps.label) ? 'water' : /^(sky_system|clouds\w*)::/.test(ps.label) ? 'sky' : /^watertex/i.test(ps.label) ? 'wsim' : /^scaleform/i.test(ps.label) ? 'ui' : /^im(ms)?::/i.test(ps.label) ? 'blit' : 'other');
+	const kind = ps.reflKind || (ps.reflKind = /water_?reflection/i.test(ps.label) ? 'water' : /^(sky_system|clouds\w*|cubemap_reflect)::/.test(ps.label) ? 'sky' : /^watertex/i.test(ps.label) ? 'wsim' : /^scaleform/i.test(ps.label) ? 'ui' : /^im(ms)?::/i.test(ps.label) ? 'blit' : 'other');
 	if (t.thr) { if (kind !== t.thr && kind !== 'blit') { t.reflect = null; t.thr = null; t.ui = false; t.every = 0; t.reflectNot = true; } return; }
 	const d = t.desc, flat = d.dimension !== '3d' && d.size.depthOrArrayLayers === 1, w = d.size.width, h = d.size.height;
 	if (kind === 'ui') {
