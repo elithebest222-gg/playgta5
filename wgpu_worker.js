@@ -1534,6 +1534,16 @@ function dumpMemBreakdown() {
 	logLine('mem: textures by format: ' + [...byFmt].sort((a, b) => b[1][0] - a[1][0]).slice(0, 10).map(([k, [b, n]]) => k + ' ' + (b / 1048576 | 0) + 'MB x' + n).join(' | '));
 }
 
+// Buffers are allocated in size classes (?bufclass=0: exact sizes): every model's vertex and index data has a size of its own, so a freed buffer almost never fitted a
+// new one exactly, and on the N100 Chromebook a new 4 MB buffer costs Chrome's GPU process ~7 ms (a driving hitch made 37 textures and buffers at once: 633 ms). Above
+// 64 KB a buffer is rounded up to a quarter step of its power of two (at most 25 % larger), and the pool hands out any freed buffer of the same class. The game's size
+// (o.bytes) is what every bounds check uses; o.gpuBytes is only the allocation.
+const BUF_CLASSES = isNode ? false : new URLSearchParams(self.location.search).get('bufclass') !== '0';
+function bufClass(n) {
+	if (!BUF_CLASSES || n <= 65536) return n;
+	const step = 2 ** (Math.floor(Math.log2(n)) - 2);
+	return Math.ceil(n / step) * step;
+}
 function createBuffer(id, size, bind, misc, stride) {
 	const o = { kind: 'buffer', uid: id, size, bind, misc, stride, gpu: null, shadow: null, version: 0 };
 	if (bind & 4) { o.shadow = new Uint8Array(size); }		// constant buffers live in this shadow and are copied to the uniform ring per draw
@@ -1544,9 +1554,10 @@ function createBuffer(id, size, bind, misc, stride) {
 	if (misc & 0x10) usage |= GPUBufferUsage.INDIRECT;		// D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS
 	if ((bind & (1 | 2 | 8 | 0x80)) || (misc & 0x10)) {
 		o.bytes = Math.max(4, (size + 3) & ~3);		// the GPU buffer's size (per-draw code reads this: GPUBuffer.size is a native getter, ~5 % of the worker read per draw)
-		const pl = POOL_ON ? renamePool.get(o.bytes + '|' + usage) : null, pooled = pl && pl.pop();
-		if (pooled) { renamePoolBytes -= o.bytes; bufReused++; } else bufMade++;
-		o.gpu = pooled || device.createBuffer({ size: o.bytes, usage });
+		o.gpuBytes = bufClass(o.bytes);		// allocated in size classes, so freed buffers fit new ones (bufClass)
+		const pl = POOL_ON ? renamePool.get(o.gpuBytes + '|' + usage) : null, pooled = pl && pl.pop();
+		if (pooled) { renamePoolBytes -= o.gpuBytes; bufReused++; } else bufMade++;
+		o.gpu = pooled || device.createBuffer({ size: o.gpuBytes, usage });
 		bufBytesAlive += o.bytes;
 		if (bufBytesAlive > bufBytesPeak) bufBytesPeak = bufBytesAlive;
 	}
@@ -1591,10 +1602,10 @@ const renamePool = new Map();		// 'bytes|usage' -> [GPUBuffer]
 let renameRetired = [], renamePoolBytes = 0, renamedBuffers = 0;
 function renamable(o) { return (o.bind & 3) !== 0 && (o.bind & (4 | 8 | 0x10 | 0x80)) === 0 && (o.misc & 0x10) === 0 && !o.counter; }
 function renameBuffer(o) {
-	const usage = o.gpu.usage, key = o.bytes + '|' + usage, l = renamePool.get(key), b = l && l.pop();
-	if (b) renamePoolBytes -= o.bytes;
-	renameRetired.push(key, o.gpu, o.bytes);
-	o.gpu = b || device.createBuffer({ size: o.bytes, usage });
+	const gb = o.gpuBytes || o.bytes, usage = o.gpu.usage, key = gb + '|' + usage, l = renamePool.get(key), b = l && l.pop();
+	if (b) renamePoolBytes -= gb;
+	renameRetired.push(key, o.gpu, gb);
+	o.gpu = b || device.createBuffer({ size: gb, usage });
 	o.enc = 0;		// the new buffer: not used by this encoder yet
 	renamedBuffers++;
 }
@@ -4350,7 +4361,7 @@ async function runCommands(tail, head) {
 				// streamed-out object that was drawn this frame)
 				const later = usedInEncoder.has(o);
 				if (o.tex) { if (later) deferredDestroys.push({ poolTex: o }); else poolTexture(o); texBytesAlive -= o.bytes || 0; texCount--; }
-				if (o.gpu) { if (later) deferredDestroys.push({ poolBuf: o.gpu, bytes: o.bytes }); else poolBuffer(o.gpu, o.bytes); bufBytesAlive -= o.bytes || 0; }
+				if (o.gpu) { const gb = o.gpuBytes || o.bytes; if (later) deferredDestroys.push({ poolBuf: o.gpu, bytes: gb }); else poolBuffer(o.gpu, gb); bufBytesAlive -= o.bytes || 0; }
 				objs.delete(u32[p]);
 			}
 			break;
