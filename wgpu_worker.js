@@ -594,6 +594,18 @@ function a2cModule(prog) {
 	return prog.a2c;
 }
 
+// New shader modules for draws, at most MOD_BUDGET a frame (?mods=N, the page's low presets: 2; 0 = no limit). A new area streaming in brings dozens of new shaders,
+// and Chrome's GPU process compiles each module on its command thread: one frame of 498 ms (2 fps) while driving on the N100 Chromebook, against 66 ms around it.
+// A draw whose shader has no module yet and no budget left this frame is skipped (its object appears a frame or a few later, as while its pipeline compiles).
+const MOD_BUDGET = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('mods') || 0) | 0);
+let modFrame = -1, modThisFrame = 0, modDeferred = 0;
+function shaderForDraw(sh) {
+	if (sh.program !== undefined || !MOD_BUDGET) return shaderProgram(sh);
+	if (modFrame !== presentCount) { modFrame = presentCount; modThisFrame = 0; }
+	if (modThisFrame >= MOD_BUDGET) { modDeferred++; return null; }
+	modThisFrame++;
+	return shaderProgram(sh);
+}
 function shaderProgram(sh) {
 	// lazily load + compile the WGSL of a shader object; returns { module, info, consts } or null
 	if (sh.program !== undefined) return sh.program;
@@ -2945,9 +2957,9 @@ function doDraw(p) {
 	let psObj = S.shader[1] ? objs.get(S.shader[1]) : null;
 	const layout = S.layout ? objs.get(S.layout) : null;
 	if (!layout) { skipDraw('if (!layout) { skippedDraws++; return; }'); return; }
-	let vsProg = shaderProgram(vsObj);
-	let psProg = psObj ? shaderProgram(psObj) : null;
-	if (!vsProg || (psObj && !psProg)) { skipDraw('if (!vsProg || (psObj && !psProg)) { skippedDraws++; return;'); return; }
+	let vsProg = shaderForDraw(vsObj);
+	let psProg = psObj ? shaderForDraw(psObj) : null;
+	if (!vsProg || (psObj && !psProg)) { if (vsObj.program === undefined || (psObj && psObj.program === undefined)) { pendingSkips++; return; } skipDraw('if (!vsProg || (psObj && !psProg)) { skippedDraws++; return;'); return; }
 	if (SKIP_FX.length && psProg && skipFxOf(psProg)) { fxSkipped++; return; }		// an effect left out altogether (SKIP_FX)
 	if ((CHUNK.dist > 0 || CHUNK.tiny > 0 || OCCL) && kind < 4) { const c = chunkCull(vsProg, psProg, inst); if (c) { if (c === 1) chunkCulled++; else occlCulled++; return; } }		// too far, too small or hidden
 	if (DEPTH_DIRECT) {		// a depth buffer sampled with textureSample: the variant that loads it (depthLoadFor), so it is bound as it is, with no copy pass
@@ -4175,7 +4187,7 @@ async function present(id) {
 		const tn = performance.now();
 		if (!fpsChannel) { fpsChannel = new BroadcastChannel('game-fps'); fpsChannel.onmessage = (e) => { if (e.data && e.data.overlay !== undefined) overlayOn = !!e.data.overlay; }; }
 		fpsOverlayN++;
-		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.made = texMade + bufMade; ov.reusedRes = texReused + bufReused; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
+		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.modDef = modDeferred; ov.made = texMade + bufMade; ov.reusedRes = texReused + bufReused; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
 		else if (tn - fpsOverlayT >= 500) {
 			const n = Math.max(1, fpsOverlayN), ms = (tn - fpsOverlayT) / n, busy = gpuBusyMs(tn), gpuPer = (busy - ov.gpu) / n;
 			const byEffect = new Map();
@@ -4195,7 +4207,7 @@ async function present(id) {
 				segs: [...segAgg].sort((a, b) => b[1].ms - a[1].ms).slice(0, 5).map(([r, e]) => [r, e.ms / n, e.n / n, e.p / n, e.d / n, e.pl / n, e.bg / n, e.rb / n / 1048576, e.vb / n, e.ib / n, e.ind / n, e.oq / n, e.up / n / 1048576, e.rd / n / 1048576]),
 				rbBig: rbBig / 1048576,
 				made: (texMade + bufMade - (ov.made || 0)) / n, reusedRes: (texReused + bufReused - (ov.reusedRes || 0)) / n,
-				fastMove: speedFast,
+				fastMove: speedFast, modWait: (modDeferred - (ov.modDef || 0)) / n,
 				compQ: compileQueue.length / 3, compiling: playCompiling, offScreen: (frustumCulled - (ov.frustum || 0)) / n,
 				passTop: [...passHist].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k2, c]) => [k2, c / n]), depthLoads: depthLoadVariants,
 				// what the game sat waiting for (ms a frame this worker was idle with each kind of GPU answer outstanding), read-backs a frame and how long each took
@@ -4204,7 +4216,7 @@ async function present(id) {
 				kept: KEPT_WHY.map((k, i) => [k, (keptWhy[i] - ov.kept[i]) / n]).filter((x) => x[1] >= 1).sort((a, b) => b[1] - a[1]).slice(0, 4), bgs: (bgCreated - ov.bgs) / n, mb: ov.upBytes / n / 1048576,
 				// shader modules and pipelines made per second: each is compiled by Chrome's GPU process (shown there only as "GPU busy"), many while new places stream in
 				newShaders: (shaderModuleCount - ov.mods) * 1000 / (tn - fpsOverlayT), newPipelines: (pipeCreates + aheadMade - ov.pipes) * 1000 / (tn - fpsOverlayT) });
-			ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.made = texMade + bufMade; ov.reusedRes = texReused + bufReused; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear();
+			ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.modDef = modDeferred; ov.made = texMade + bufMade; ov.reusedRes = texReused + bufReused; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear();
 			fpsOverlayN = 0; fpsOverlayT = tn; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = busy; ov.draws = drawCount;
 		}
 	}
