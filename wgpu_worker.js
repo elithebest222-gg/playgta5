@@ -3942,6 +3942,40 @@ const CLEAR_SAFE = new Uint8Array(64);
 for (const op of [0, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 37, 38, 44, 47, 5, 6]) CLEAR_SAFE[op] = 1;
 
 // Present: in a browser, blit the back buffer into the canvas; in Node there is no surface (screenshots are explicit).
+// ---- upscaling the frame to the screen --------------------------------------------------------------------------------------------------------------------------
+// The low presets render at 360p-540p; the page then stretched that canvas to the screen (the browser's blurry bilinear). With ?outw=&outh= (the page: the window
+// in device pixels, at most 1920x1080; ?upscale=0 to keep the old way) the canvas is the screen's size and the frame is scaled up here: bilinear, then a contrast
+// adaptive sharpen on the source texels around each pixel (the idea of AMD FidelityFX CAS: sharpen more where the neighbourhood has less contrast, so edges come out
+// crisp without halos). One full-screen pass of five texture reads per pixel: on an idle graphics chip, a fraction of a millisecond.
+const UPSCALE = !isNode && new URLSearchParams(self.location.search).get('upscale') !== '0';
+let outW = (!isNode && +new URLSearchParams(self.location.search).get('outw')) || 0, outH = (!isNode && +new URLSearchParams(self.location.search).get('outh')) || 0;
+let upPipe = null, upSampler = null;
+function makeUpscale() {
+	const module = device.createShaderModule({ code: `
+		@group(0) @binding(0) var src: texture_2d<f32>;
+		@group(0) @binding(1) var smp: sampler;
+		struct VO { @builtin(position) p: vec4f, @location(0) uv: vec2f }
+		@vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
+			var p = array<vec2f, 3>(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+			var o: VO; o.p = vec4f(p[i], 0, 1); o.uv = vec2f(p[i].x * 0.5 + 0.5, 0.5 - p[i].y * 0.5); return o;
+		}
+		@fragment fn fs(v: VO) -> @location(0) vec4f {
+			let px = 1.0 / vec2f(textureDimensions(src));
+			let c = textureSampleLevel(src, smp, v.uv, 0.0).rgb;
+			let n = textureSampleLevel(src, smp, v.uv + vec2f(0.0, -px.y), 0.0).rgb;
+			let s = textureSampleLevel(src, smp, v.uv + vec2f(0.0, px.y), 0.0).rgb;
+			let e = textureSampleLevel(src, smp, v.uv + vec2f(px.x, 0.0), 0.0).rgb;
+			let w = textureSampleLevel(src, smp, v.uv + vec2f(-px.x, 0.0), 0.0).rgb;
+			let mn = min(c, min(min(n, s), min(e, w)));
+			let mx = max(c, max(max(n, s), max(e, w)));
+			let amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3f(1e-4)), vec3f(0.0), vec3f(1.0)));
+			let k = -amp / 6.5;		// sharpness (the CAS peak between -1/8 and -1/5)
+			let r = (c + (n + s + e + w) * k) / (1.0 + 4.0 * k);
+			return vec4f(clamp(r, vec3f(0.0), vec3f(1.0)), 1.0);
+		}` });
+	upPipe = device.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format: canvasFormat }] } });
+	upSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+}
 function makeBlit() {
 	const module = device.createShaderModule({ code: `
 		@group(0) @binding(0) var src: texture_2d<f32>;
@@ -4289,16 +4323,26 @@ async function present(id) {
 	if (t && canvasCtx) {
 		endPass();
 		// configure() reallocates the canvas's swap-chain textures: only on the first present and when the back buffer size changes (it ran every frame)
-		if (!canvasConfigured || canvas.width !== t.desc.size.width || canvas.height !== t.desc.size.height) {
-			canvas.width = t.desc.size.width; canvas.height = t.desc.size.height;
+		// the canvas: the screen's size when the frame is scaled up here (UPSCALE), else the frame's
+		const up = UPSCALE && outW > t.desc.size.width && outH > t.desc.size.height;
+		const cw = up ? outW : t.desc.size.width, ch = up ? outH : t.desc.size.height;
+		if (!canvasConfigured || canvas.width !== cw || canvas.height !== ch) {
+			canvas.width = cw; canvas.height = ch;
 			canvasCtx.configure({ device, format: canvasFormat, alphaMode: 'opaque' });
 			canvasConfigured = true;
 		}
 		if (!blit) makeBlit();
+		if (up && !upPipe) makeUpscale();
 		const pass2 = getEncoder().beginRenderPass({ colorAttachments: [{ view: canvasCtx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });
-		pass2.setPipeline(blit);
-		if (!t.blitBG) t.blitBG = device.createBindGroup({ layout: blit.getBindGroupLayout(0), entries: [{ binding: 0, resource: t.tex.createView({ dimension: '2d', baseMipLevel: 0, mipLevelCount: 1 }) }] });
-		pass2.setBindGroup(0, t.blitBG);
+		if (up) {
+			pass2.setPipeline(upPipe);
+			if (!t.upBG) t.upBG = device.createBindGroup({ layout: upPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: t.tex.createView({ dimension: '2d', baseMipLevel: 0, mipLevelCount: 1 }) }, { binding: 1, resource: upSampler }] });
+			pass2.setBindGroup(0, t.upBG);
+		} else {
+			pass2.setPipeline(blit);
+			if (!t.blitBG) t.blitBG = device.createBindGroup({ layout: blit.getBindGroupLayout(0), entries: [{ binding: 0, resource: t.tex.createView({ dimension: '2d', baseMipLevel: 0, mipLevelCount: 1 }) }] });
+			pass2.setBindGroup(0, t.blitBG);
+		}
 		pass2.draw(3);
 		pass2.end();
 	}
@@ -4358,7 +4402,7 @@ async function present(id) {
 	if (!isNode) {		// the page's FPS counter (index.html, '=' key): presented frames per second, twice a second, and where a frame's time went (per frame): this worker waiting
 		// for the game's commands (idle), waiting for the GPU (wait: a frame slot or a fence), working (the rest: translating draws), and how long the GPU had work (gpu, see gpuTrack)
 		const tn = performance.now();
-		if (!fpsChannel) { fpsChannel = new BroadcastChannel('game-fps'); fpsChannel.onmessage = (e) => { if (e.data && e.data.overlay !== undefined) overlayOn = !!e.data.overlay; if (e.data && e.data.benchStart) benchStart(); }; }
+		if (!fpsChannel) { fpsChannel = new BroadcastChannel('game-fps'); fpsChannel.onmessage = (e) => { if (e.data && e.data.overlay !== undefined) overlayOn = !!e.data.overlay; if (e.data && e.data.benchStart) benchStart(); if (e.data && e.data.display) { outW = e.data.display[0]; outH = e.data.display[1]; } }; }
 		fpsOverlayN++;
 		if (!fpsOverlayT) { fpsOverlayT = tn; fpsOverlayN = 0; ov.idle = ov.wait = ov.pipe = ov.up = ov.refl = ov.reflSkip = ov.ui = ov.uiSkip = 0; ov.gpu = gpuBusyMs(tn); ov.draws = drawCount; ov.merged = clearsMerged; ov.reused = packsReused; ov.noop = noopDraws; ov.culled = chunkCulled; ov.chunkFrames = chunkFrames; ov.mods = shaderModuleCount; ov.pipes = pipeCreates + aheadMade; ov.sized = chunkSized + chunkUnsized; ov.sizedK = chunkSized; ov.hidden = occlCulled; ov.frustum = frustumCulled; ov.modDef = modDeferred; ov.made = texMade + bufMade; ov.reusedRes = texReused + bufReused; ov.passes = passesBegun; ov.submits = submits; ov.bgs = bgCreated; ov.staged = stagedUploads + renamedBuffers; ov.cpDef = copiesDeferred; ov.cpSplit = copySplits; ov.rbReuse = rbReused; ov.rbFirst = rbFirst; ov.mips = mipPassesRun; ov.passDraw = passDrawN; passHist.clear(); segAgg.clear(); rbBig = 0; ov.cmds = commandsRun; ov.fxSkipped = fxSkipped; ov.wRb = waitedOn.readback; ov.wOcc = waitedOn.occlusion; ov.wFence = waitedOn.fence; ov.rbN = readbacksDone; ov.rbMs = readbackMs; ov.passProxy = passProxyN; ov.passClear = passClearN; ov.mipsSkipped = mipSkipped; ov.kept = keptWhy.slice(); ov.upBytes = 0; ovReasons.clear(); for (const pr of ovProgs) pr.ovN = 0; ovProgs.length = 0; }
 		else if (tn - fpsOverlayT >= 500) {

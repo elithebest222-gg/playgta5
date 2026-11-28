@@ -668,10 +668,10 @@ const QUALITY = {
 	potato: Object.assign({}, LOW_SPEED, { label: 'Potato', scale: 0.5, cap: [426, 240], pop: '0,1', chunk: '30,15,15', compiles: 1, mods: 0, waterDist: 60,
 		skipFx: SKIP_LOW + ',ped_decal,ptfx,rmptfx,ptxgpu,cpv_only,decal,normal_decal,spec_decal,normal_spec_decal,reflect_decal,normal_reflect_decal,spec_reflect_decal,radar',
 		about: '240p (426x240), no passers-by and 1 traffic car (story characters, mission cars and the police still appear), the minimap without its map picture (blips, waypoint and route stay), buildings and props within 30 m (15 m while slow or moving fast), no particles (smoke, dust, sparks), no blood, no decals (road markings, stains, bullet holes), the water surface only within 60 m, no vertex-coloured background meshes; otherwise the same as Fastest. Everything left out that can be without breaking the game: for the most frames on an Intel N100 Chromebook.' }),
-	fastest: Object.assign({}, LOW_SPEED, { label: 'Fastest', scale: 0.5, cap: [480, 270], skipFx: SKIP_LOW + ',ped_decal',
-		about: '270p at most (480x270), no blood on people; ' + LOW_ABOUT + ' For the weakest graphics chips, such as an Intel N100 Chromebook.' }),
-	fast: Object.assign({}, LOW_SPEED, { label: 'Fast', scale: 0.5, cap: [640, 360], skipFx: SKIP_LOW,
-		about: '360p at most (640x360), blood on people; otherwise the same as Fastest: ' + LOW_ABOUT }),
+	fastest: Object.assign({}, LOW_SPEED, { label: 'Fastest', scale: 0.5, cap: [640, 360], skipFx: SKIP_LOW + ',ped_decal',
+		about: '360p (640x360), sharpened up to your screen, no blood on people; ' + LOW_ABOUT + ' For the weakest graphics chips, such as an Intel N100 Chromebook.' }),
+	fast: Object.assign({}, LOW_SPEED, { label: 'Fast', scale: 0.75, cap: [854, 480], skipFx: SKIP_LOW,
+		about: '480p (854x480), sharpened up to your screen, blood on people; otherwise the same as Fastest: ' + LOW_ABOUT }),
 	balanced: Object.assign({}, LOW_SPEED, { label: 'Balanced', scale: 0.75, cap: [960, 540], skipFx: SKIP_LOW,
 		about: '540p at most (960x540), blood on people; otherwise the same as Fastest: ' + LOW_ABOUT + ' For Chromebooks and laptops.' }),
 	full: { label: 'Full', scale: 1, cap: [3840, 2160], args: () => [], reflect: 1, effectsOff: false, chunk: '0', occl: false,
@@ -829,6 +829,8 @@ function startEngine(local) {
 		pool: q.get('pool') === '0' ? '0' : '',
 		texBudget: q.get('texbudget') !== null ? +q.get('texbudget') : preset.texBudget || 0,		// ?texbudget=0: every texture made at once
 		autoBench: quality !== 'full' && q.get('autobench') !== '0',		// the benchmark runs by itself once a session while driving (?autobench=0: never)		// ?pool=0: no reuse of freed textures and buffers (wgpu_worker.js POOL_ON)
+		outW: Math.min(1920, Math.round(innerWidth * devicePixelRatio)), outH: Math.min(1080, Math.round(innerHeight * devicePixelRatio)),		// the screen: the frame is scaled up to it and sharpened (wgpu_worker.js UPSCALE)
+		upscale: q.get('upscale') !== '0',
 		ioMb: +(q.get('iomb') || 0),		// ?iomb=N: the game reads at most N MB a second from the zip once playing (opt-in)
 		cap: q.get('cap') !== null ? +q.get('cap') : +((document.getElementById('fpscap') || {}).value || 0),		// the frame rate choice (?cap=0: none)		// ?waterdist=0: the water's surface to the horizon
 		aheadWait: q.get('aheadwait') !== null ? +q.get('aheadwait') : preset.aheadWait || 0,		// ?aheadwait=0: play as soon as the first view is ready		// ?mods=0: every new shader prepared at once		// ?probes=1: the sky's light and the water's ripples every frame		// ?ui=1: the phone and other interface pictures redrawn every frame		// ?compiles=0: no limit on pipelines compiling at once		// ?rbevery=1: every read-back fetched fresh		// ?pop=2,4: at most 2 passers-by and 4 traffic cars (io_worker.js popcycle.dat); ?pop=0 the game's own numbers
@@ -940,6 +942,7 @@ function installInput(memory, block) {
 				W = w; H = h;
 				Atomics.store(ext, 2, w); Atomics.store(ext, 3, h);
 				trace('window resized: back buffer ' + w + 'x' + h);
+				try { new BroadcastChannel('game-fps').postMessage({ display: [Math.min(1920, Math.round(innerWidth * devicePixelRatio)), Math.min(1080, Math.round(innerHeight * devicePixelRatio))] }); } catch (e) { /* the old size */ }		// the upscaled canvas follows the window
 			}, 150);
 		});
 	}
