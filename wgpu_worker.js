@@ -2501,6 +2501,7 @@ let shadersReady = 0;		// shader objects whose sources are here (browser: fetche
 let aheadMade = 0, aheadUsed = 0, aheadInFlight = 0;
 let aheadList = [], aheadPos = 0, aheadLater = [], aheadReadyAtPass = -1;
 const AHEAD_MAX = isNode ? 1 : Math.max(2, Math.min(8, (self.navigator.hardwareConcurrency || 4) - 1));		// compiles in flight at once (the GPU process compiles them on its threads)
+const AHEAD_WAIT = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('aheadwait') || 0));
 const AHEAD_PLAY = isNode ? 1 : ((v) => (v === null ? 1 : Math.max(0, Math.min(8, +v | 0))))(new URLSearchParams(self.location.search).get('aheadplay'));		// ... once the world is shown (aheadStep)
 function pipelineRecipe(vsObj, psObj, layout, strides, topoIdx, stripFmt, blendState, dss, rs, rtInfo, dsFormat, roDepth, roStencil) {
 	return {
@@ -4230,11 +4231,14 @@ async function present(id) {
 		if (!worldSent && (worldSince || d > 300)) {
 			if (!worldSince) { worldSince = now; worldSkips0 = pendingSkips; }
 			if (pendingSkips !== skipsAtPresent) worldClean = 0; else if (!worldClean) worldClean = now;
-			if ((worldClean && now - worldClean >= 1500) || now - worldSince >= 60000) {
+			// ?aheadwait=N (the page's low presets: 90): also until every pipeline this browser has needed before (its recipes) is compiled, N seconds at most. On the N100
+			// Chromebook one pipeline compiled while driving held a frame for half a second, many times a drive; the ones compiled here never do that again.
+			const aheadLeft = AHEAD_WAIT > 0 && now - worldSince < AHEAD_WAIT * 1000 ? aheadList.length - aheadPos + aheadInFlight : 0;
+			if ((worldClean && now - worldClean >= 1500 && !aheadLeft) || now - worldSince >= Math.max(60000, AHEAD_WAIT * 1000)) {
 				worldSent = true;
 				logLine('world shown: title screen held ' + ((now - worldSince) / 1000).toFixed(1) + ' s for compiling pipelines (' + (pendingSkips - worldSkips0) + ' draws skipped meanwhile, ' + pipelinesPending + ' still compiling); compiled ahead ' + aheadMade + ', used ' + aheadUsed + ', compiled when first drawn ' + pipeCreates + '; shader variants for the inter-stage limit: ' + remapVariants[0] + ' vertex, ' + remapVariants[1] + ' pixel');
 				if (!isNode) progressChannel.postMessage({ pct: 100, label: 'Ready', world: true });
-			} else if (!isNode && now - worldNoteT >= 1000) { worldNoteT = now; progressChannel.postMessage({ compiling: pipelinesPending }); }
+			} else if (!isNode && now - worldNoteT >= 1000) { worldNoteT = now; progressChannel.postMessage({ compiling: pipelinesPending + aheadLeft }); }
 		}
 		skipsAtPresent = pendingSkips;
 		if (!isNode && now - recipesSaveT >= 20000) { recipesSaveT = now; saveRecipes(); }
