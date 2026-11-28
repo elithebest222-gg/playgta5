@@ -974,6 +974,43 @@ function poolBuffer(g, bytes) {
 	if (!l) renamePool.set(key, l = []);
 	l.push(g); renamePoolBytes += bytes;
 }
+// ---- a streaming budget for textures (how engines spread streaming out) --------------------------------------------------------------------------------------
+// Moving through the city the game streams in dozens of textures at once, and making each costs Chrome's GPU process a few ms on an N100 Chromebook (a 2048x2048 one
+// 2.6-5.7 ms): frames of 600 ms. A texture that is only ever sampled (not a render target, depth or storage) is now made when a draw first uses it, at most TEX_BUDGET
+// a frame (?texbudget=N, the page's low presets: 4; 0 = made at once as before); its uploads are kept until then and written right after it is made. A draw whose
+// textures are not all made yet is skipped that frame (its object appears a frame or two later), and a texture streamed in and out again before it is drawn costs
+// nothing. Anything else that touches a texture (copies, mipmaps, read-backs) makes it on the spot: its `tex` is a getter until then. At most LAZY_MAX bytes are held.
+const TEX_BUDGET = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('texbudget') || 0) | 0);
+const LAZY_MAX = 256 << 20;
+let lazyLive = 0, lazyHeld = 0, lazyFrame = -1, lazyThisFrame = 0, lazyMadeN = 0, lazyNeverN = 0, lazyWaits = 0;
+function texMaterialize(o) {
+	const lz = o.lazy;
+	const pk = texPoolKey(o.desc), pl = texPool.get(pk), pooled = pl && pl.pop();
+	const tex = pooled || device.createTexture(o.desc);
+	if (pooled) { texPoolBytes -= o.bytes; texReused++; } else texMade++;
+	Object.defineProperty(o, 'tex', { value: tex, writable: true, configurable: true, enumerable: true });
+	o.lazy = null; lazyLive--; lazyMadeN++;
+	if (lz) {
+		lazyHeld -= lz.bytes;
+		for (const u of lz.ups) device.queue.writeTexture({ texture: tex, mipLevel: u[0], origin: u[1] }, u[2], { bytesPerRow: u[3], rowsPerImage: u[4] }, { width: u[5], height: u[6], depthOrArrayLayers: u[7] });
+	}
+	return tex;
+}
+// the draw's textures (vs or ps stage): makes the ones not made yet within this frame's budget; false while any is still waiting
+function lazyReady(prog, stage) {
+	const texs = prog.texBindings || (prog.texBindings = prog.info.bindings.filter((b) => b.kind === 'texture'));
+	let ok = true;
+	for (let i = 0; i < texs.length; i++) {
+		const id = S.srv[stage][texs[i].binding - 32], srv = id ? objs.get(id) : null;
+		const t = srv && !srv.isBuf ? objs.get(srv.res) : null;
+		if (!t || !t.lazy) continue;
+		if (lazyFrame !== presentCount) { lazyFrame = presentCount; lazyThisFrame = 0; }
+		if (lazyThisFrame >= TEX_BUDGET) { ok = false; continue; }
+		lazyThisFrame++;
+		texMaterialize(t);
+	}
+	return ok;
+}
 function createTexture(id, dim, w, h, d, mips, arraySize, dxgi, bind, samples) {
 	const m = mapFormat(dxgi, bind);
 	let usage = GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
@@ -988,11 +1025,19 @@ function createTexture(id, dim, w, h, d, mips, arraySize, dxgi, bind, samples) {
 	};
 	if (samples > 1) desc.usage &= ~(GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.STORAGE_BINDING);
 	if (m.views) desc.viewFormats = m.views.filter((v) => !v.startsWith('bc') || device.features.has('texture-compression-bc'));
+	const bytes = textureBytes(desc);
+	texBytesAlive += bytes; texCount++;
+	// a texture that is only ever sampled: made when first drawn with (see TEX_BUDGET)
+	if (TEX_BUDGET > 0 && !(bind & (BIND_RT | BIND_DS | BIND_UAV)) && samples === 1) {
+		const reflect0 = null, o = { kind: 'texture', desc, format: m.format, views: new Map(), a8: !!m.a8, r11: !!m.r11, bytes, reflect: reflect0, lazy: { ups: [], bytes: 0 } };
+		Object.defineProperty(o, 'tex', { configurable: true, enumerable: true, get() { return texMaterialize(o); }, set(v) { Object.defineProperty(o, 'tex', { value: v, writable: true, configurable: true, enumerable: true }); } });
+		lazyLive++;
+		objs.set(id, o);
+		return;
+	}
 	const pk = texPoolKey(desc), pl = texPool.get(pk), pooled = pl && pl.pop();
 	const tex = pooled || device.createTexture(desc);
-	const bytes = textureBytes(desc);
 	if (pooled) { texPoolBytes -= bytes; texReused++; } else texMade++;
-	texBytesAlive += bytes; texCount++;
 	if (texBytesAlive > texBytesPeak) texBytesPeak = texBytesAlive;
 	// a square 6-layer render target is a cube map the game renders every frame (the environment reflections): see REFLECT_EVERY
 	const reflect = dim === 2 && arraySize === 6 && w === h && (bind & BIND_RT) ? new Int32Array(6).fill(-1000000) : null;
@@ -1690,6 +1735,10 @@ function uploadTexture(id, mip, slice, x, y, z, w, h, d, bytesPerRow, rowsPerIma
 			out[o4] = (v & 0x7ff) << 4; out[o4 + 1] = ((v >>> 11) & 0x7ff) << 4; out[o4 + 2] = ((v >>> 22) & 0x3ff) << 5; out[o4 + 3] = 0x3c00;
 		}
 		data = new Uint8Array(out.buffer); bpr = w * 8;
+	}
+	if (o.lazy) {		// not made yet: kept until it is (texMaterialize), unless too much is held
+		if (lazyHeld + data.length <= LAZY_MAX) { o.lazy.ups.push([mip, origin, data.slice(), bpr, rowsPerImage, w, h, d]); o.lazy.bytes += data.length; lazyHeld += data.length; return; }
+		texMaterialize(o);
 	}
 	if (inUse) {		// earlier draws of this encoder read the old contents (see stagedTextureUpload)
 		if (stagedTextureUpload(o, mip, origin, data, bpr, rowsPerImage, w, h, d)) return;
@@ -3009,6 +3058,7 @@ function doDraw(p) {
 	if ((REFLECT_EVERY > 1 || UI_EVERY > 1 || PROBE_EVERY > 1) && psProg && t0 && !t0.reflectNot && t0.reflect !== undefined) waterReflection(t0, r0.slice, psProg);
 	if (t0 && t0.thr) { if (!reflectDue(t0, r0.slice)) { ov.uiSkip++; return; } ov.ui++; }		// an interface picture: decided once its draw is known to be the interface's (waterReflection)
 	if (pendingClears.length && (drawReadsPending(vsProg, 0) || drawReadsPending(psProg, 1))) flushPendingClears();
+	if (lazyLive > 0 && (!lazyReady(vsProg, 0) | (psProg ? !lazyReady(psProg, 1) : false))) { lazyWaits++; pendingSkips++; return; }		// textures not made yet (TEX_BUDGET)
 	prepareDepthProxies(vsProg, 0);
 	if (psProg) prepareDepthProxies(psProg, 1);
 	for (let attempt = 0; ; attempt++) {
@@ -4443,7 +4493,8 @@ async function runCommands(tail, head) {
 				// used by commands of this encoder: destroyed right after its submit (a destroyed resource cannot be submitted; this used to submit at once, one submit per
 				// streamed-out object that was drawn this frame)
 				const later = usedInEncoder.has(o);
-				if (o.tex) { if (later) deferredDestroys.push({ poolTex: o }); else poolTexture(o); texBytesAlive -= o.bytes || 0; texCount--; }
+				if (o.lazy) { lazyHeld -= o.lazy.bytes; o.lazy = null; lazyLive--; lazyNeverN++; texBytesAlive -= o.bytes || 0; texCount--; }		// never drawn with: never made
+				else if (o.kind === 'texture' && o.tex) { if (later) deferredDestroys.push({ poolTex: o }); else poolTexture(o); texBytesAlive -= o.bytes || 0; texCount--; }
 				if (o.gpu) { const gb = o.gpuBytes || o.bytes; if (later) deferredDestroys.push({ poolBuf: o.gpu, bytes: gb }); else poolBuffer(o.gpu, gb); bufBytesAlive -= o.bytes || 0; }
 				objs.delete(u32[p]);
 			}
