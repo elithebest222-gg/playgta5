@@ -603,7 +603,8 @@ function shaderForDraw(sh) {
 	if (sh.program !== undefined || !MOD_BUDGET) return shaderProgram(sh);
 	if (modFrame !== presentCount) { modFrame = presentCount; modThisFrame = 0; }
 	if (modThisFrame >= MOD_BUDGET) { modDeferred++; return null; }
-	modThisFrame++;
+	if (FAST_GAP && speedFast && presentCount - lastFastModFrame < Math.max(1, (FAST_GAP / 3) | 0)) { modDeferred++; return null; }		// moving fast: spaced out (see FAST_GAP)
+	modThisFrame++; lastFastModFrame = presentCount;
 	return shaderProgram(sh);
 }
 function shaderProgram(sh) {
@@ -2466,14 +2467,22 @@ function compileSync(c, desc, vbReq) {
 const PLAY_COMPILES = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('compiles') || 0) | 0);
 const compileQueue = [];
 let playCompiling = 0, compilesQueued = 0;
+// While the camera moves fast (speedFast) with ?fastgap=N (the page's low presets: 30), a pipeline compile starts at most every N frames and a new shader module
+// at most every N/3: flat out, new objects keep coming and one compile after another kept Chrome's GPU process busy (1-6 fps at top speed on the N100 Chromebook).
+// An object whose pipeline waits stays out until its turn or the camera slows down; everything already compiled draws as usual.
+const FAST_GAP = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('fastgap') || 0) | 0);
+let lastCompileFrame = -1000, lastFastModFrame = -1000;
+function compileAllowed() { return !FAST_GAP || !speedFast || presentCount - lastCompileFrame >= FAST_GAP; }
 function compileForDraw(c, desc, vbReq) {
 	if (!PLAY_COMPILES) { compileAsync(c, desc, vbReq); return; }
-	if (playCompiling >= PLAY_COMPILES) { compileQueue.push(c, desc, vbReq); compilesQueued++; return; }
-	playCompiling++;
-	compileAsync(c, desc, vbReq, () => {
-		playCompiling--;
-		if (compileQueue.length) { const qc = compileQueue.shift(), qd = compileQueue.shift(), qv = compileQueue.shift(); compileForDraw(qc, qd, qv); }
-	});
+	if (playCompiling >= PLAY_COMPILES || !compileAllowed()) { compileQueue.push(c, desc, vbReq); compilesQueued++; return; }
+	playCompiling++; lastCompileFrame = presentCount;
+	compileAsync(c, desc, vbReq, () => { playCompiling--; compilePump(); });
+}
+function compilePump() {		// the next queued compile, when one may start (after a compile, and at every present)
+	if (!compileQueue.length || playCompiling >= PLAY_COMPILES || !compileAllowed()) return;
+	const qc = compileQueue.shift(), qd = compileQueue.shift(), qv = compileQueue.shift();
+	compileForDraw(qc, qd, qv);
 }
 function compileAsync(c, desc, vbReq, onDone) {
 	pipelinesPending++;
@@ -4119,6 +4128,7 @@ let shotAllRtDone = false;
 const FRAME_CAP = isNode ? 0 : Math.max(0, Math.min(120, +(new URLSearchParams(self.location.search).get('cap') || 0)));
 let capNext = 0;
 async function present(id) {
+	if (compileQueue.length) compilePump();		// a compile held back while moving fast may start now
 	if (FRAME_CAP > 0) {
 		const iv = 1000 / FRAME_CAP, now = performance.now();
 		if (capNext - now > 1) await new Promise((r) => setTimeout(r, capNext - now));
