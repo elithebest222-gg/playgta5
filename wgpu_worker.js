@@ -2472,21 +2472,21 @@ let playCompiling = 0, compilesQueued = 0;
 // An object whose pipeline waits stays out until its turn or the camera slows down; everything already compiled draws as usual.
 const FAST_GAP = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('fastgap') || 0) | 0);
 let lastCompileFrame = -1000, lastFastModFrame = -1000;
-function compileAllowed() { return !FAST_GAP || !speedFast || presentCount - lastCompileFrame >= FAST_GAP; }
+function compileAllowed(urgent) { return !FAST_GAP || !speedFast || presentCount - lastCompileFrame >= (urgent ? Math.max(1, (FAST_GAP / 3) | 0) : FAST_GAP); }		// people, vehicles, weapons: a third of the gap
 // What matters to play (people, vehicles, weapons: a mission car, a chasing police car, an enemy): never held back while moving fast, and ahead of the scenery in the queue.
 const GAMEPLAY_FX = /^(ped|vehicle|weapon|cloth|hair)/i;
 function isGameplayProg(prog) { if (!prog) return false; if (prog.gameplay === undefined) prog.gameplay = GAMEPLAY_FX.test(prog.label || ''); return prog.gameplay; }
 function compileForDraw(c, desc, vbReq, urgent) {
 	if (!PLAY_COMPILES) { compileAsync(c, desc, vbReq); return; }
-	if (playCompiling >= PLAY_COMPILES || (!urgent && !compileAllowed())) {
+	if (playCompiling >= PLAY_COMPILES || !compileAllowed(urgent)) {
 		if (urgent) compileQueue.unshift(c, desc, vbReq, true); else compileQueue.push(c, desc, vbReq, false);
 		compilesQueued++; return;
 	}
-	playCompiling++; if (!urgent) lastCompileFrame = presentCount;
+	playCompiling++; lastCompileFrame = presentCount;
 	compileAsync(c, desc, vbReq, () => { playCompiling--; compilePump(); });
 }
 function compilePump() {		// the next queued compile, when one may start (after a compile, and at every present)
-	if (!compileQueue.length || playCompiling >= PLAY_COMPILES || (!compileQueue[3] && !compileAllowed())) return;
+	if (!compileQueue.length || playCompiling >= PLAY_COMPILES || !compileAllowed(compileQueue[3])) return;
 	const qc = compileQueue.shift(), qd = compileQueue.shift(), qv = compileQueue.shift(), qu = compileQueue.shift();
 	compileForDraw(qc, qd, qv, qu);
 }
