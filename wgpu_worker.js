@@ -309,6 +309,7 @@ function flush(reason) {
 	if (renameRetired.length) renameRelease();
 	if (deferredDestroys.length) { for (const g of deferredDestroys) g.destroy(); deferredDestroys = []; }
 	if (resolves) mapResolves(resolves);
+	if (rbRefreshes.length && !encoder) rbMapRefreshes();		// the read-back refreshes this submit carried
 	if (boxes) boxRead(boxes);
 	if (occl.busy && !occl.busy.mapping) occlMap();		// the depth grid's copy went with this submit
 	fr.flush += performance.now() - tf0;
@@ -3533,6 +3534,25 @@ const RB_EVERY = Math.max(1, (isNode ? +process.env.WGPU_RB_EVERY : +(new URLSea
 const rbCache = new Map();		// key -> { frame, bytes: Uint8Array as written into the staging memory (packed rows), rows, rowBytes, d }
 let rbReused = 0;
 function rbKey(p) { let k = ''; for (let i = 0; i < 15; i++) if (i < 9 || i > 10) k += u32[p + i] + ','; return k; }		// everything but the destination address
+// Stale-while-refresh: a read-back with a copy already in rbCache gets that copy at once; when the copy is RB_EVERY frames old, a fresh one is recorded into the open
+// encoder without a submit of its own (it goes with the next one, usually the frame's present) and replaces the cached copy once mapped. Only the first read-back of
+// a resource and region waits for the GPU. On the N100 Chromebook each read-back's own submit and wait split the frame: reusing them took 77 ms frames to 55.
+const rbRefreshes = [];		// [{ rb, rbSize, MU, key, pack }] copies recorded for the cache, mapped after the next submit
+function rbServe(c, addr, rowPitch, slicePitch) {
+	refreshViews();
+	if (!c.rows) u8.set(c.bytes, addr);
+	else for (let z = 0; z < c.d; z++) for (let row = 0; row < c.rows; row++) u8.set(c.bytes.subarray((z * c.rows + row) * c.rowBytes, (z * c.rows + row + 1) * c.rowBytes), addr + z * slicePitch + row * rowPitch);
+}
+function rbMapRefreshes() {		// after a submit: the cache copies it carried
+	const list = rbRefreshes.splice(0);
+	for (const x of list) {
+		x.rb.mapAsync(GPUMapMode.READ).then(() => {
+			const c = rbCache.get(x.key);
+			if (c) { c.bytes = x.pack(new Uint8Array(x.rb.getMappedRange())); c.frame = presentCount; c.refreshing = false; }
+			x.rb.unmap(); releaseBuffer(x.rb, x.rbSize, x.MU);
+		}, () => { const c = rbCache.get(x.key); if (c) c.refreshing = false; });
+	}
+}
 async function readback(p) {
 	// GPU resource -> the CPU storage of a D3D staging resource, written straight into the shared wasm memory
 	const src = objs.get(u32[p]);
@@ -3541,63 +3561,53 @@ async function readback(p) {
 	const addr = u32[p + 9] + u32[p + 10] * 4294967296, rowPitch = u32[p + 11], slicePitch = u32[p + 12], isBuf = u32[p + 13], size = u32[p + 14];
 	if (!src) return;
 	const key = RB_EVERY > 1 ? src.uid + ':' + rbKey(p) : null;
-	if (key) {
-		const c = rbCache.get(key);
-		if (c && presentCount - c.frame < RB_EVERY) {
-			refreshViews();
-			if (isBuf) u8.set(c.bytes, addr);
-			else for (let z = 0; z < c.d; z++) for (let row = 0; row < c.rows; row++) u8.set(c.bytes.subarray((z * c.rows + row) * c.rowBytes, (z * c.rows + row + 1) * c.rowBytes), addr + z * slicePitch + row * rowPitch);
-			rbReused++;
-			return;
-		}
-	}
-	// The copy is recorded into the open encoder, after the commands that produce the data, and that encoder is submitted at once: the engine maps the staging resource soon
-	// (often next frame) and deferring the submit to the present made it wait 50-300 ms. One submit per readback (it was the open encoder plus a separate one for the copy).
+	const c = key ? rbCache.get(key) : null;
+	if (c) { rbServe(c, addr, rowPitch, slicePitch); rbReused++; }
+	if (c && (c.refreshing || presentCount - c.frame < RB_EVERY)) return;		// fresh enough, or a fresh copy is on its way
+	// what to copy: into a mappable buffer; `pack` turns its mapped contents into the packed bytes the game gets (rows of rowBytes)
+	let rbSize, record, pack, rows = 0, rowBytes = 0, d = 1;
 	if (isBuf) {
 		if (!src.gpu) return;
-		const n = hasBox ? r - l : Math.min(size, src.size), padded = (n + 3) & ~3;
-		const MU = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ, rbSize = Math.max(4, padded);
-		const rb = pooledBuffer(rbSize, MU);
-		rbBytes += rbSize; if (rbSize > rbBig) rbBig = rbSize;
-		endPass();
-		getEncoder().copyBufferToBuffer(src.gpu, hasBox ? l : 0, rb, 0, rbSize);
-		flush('readback');
-		await rb.mapAsync(GPUMapMode.READ);
-		refreshViews();
-		const got = new Uint8Array(rb.getMappedRange(), 0, n);
-		u8.set(got, addr);
-		if (key) { rbCache.set(key, { frame: presentCount, bytes: got.slice() }); if (rbCache.size > 64) rbCache.delete(rbCache.keys().next().value); }
-		rb.unmap(); releaseBuffer(rb, rbSize, MU);
-		return;
+		const n = hasBox ? r - l : Math.min(size, src.size);
+		rbSize = Math.max(4, (n + 3) & ~3);
+		record = (rb) => getEncoder().copyBufferToBuffer(src.gpu, hasBox ? l : 0, rb, 0, rbSize);
+		pack = (m) => m.slice(0, n);
+	} else {
+		if (src.kind !== 'texture' || src.desc.sampleCount > 1 || isDepth(src.format)) { logOnce('rbfmt' + src.format, 'readback of ' + src.format + (src.desc.sampleCount > 1 ? ' (multisampled)' : '') + ' not supported'); return; }
+		const mips = src.desc.mipLevelCount, mip = sub % mips, layer = Math.floor(sub / mips);
+		const mw = Math.max(1, src.desc.size.width >> mip), mh = Math.max(1, src.desc.size.height >> mip);
+		const three = src.desc.dimension === '3d', md = three ? Math.max(1, src.desc.size.depthOrArrayLayers >> mip) : 1;
+		const bi = blockInfo(src.format);
+		const x0 = hasBox ? l : 0, y0 = hasBox ? t : 0, z0 = hasBox ? f : 0;
+		const w = hasBox ? r - l : mw, h = hasBox ? b - t : mh;
+		d = hasBox ? bk - f : md;
+		const bx = Math.ceil(w / bi.bw), by = Math.ceil(h / bi.bh), bpr = Math.ceil(bx * bi.bytes / 256) * 256, dd = d;
+		rows = by; rowBytes = bx * bi.bytes; rbSize = bpr * by * d;
+		if (rbSize > 65536) logOnce('rbbig' + src.format + w + 'x' + h, 'read-back of ' + w + 'x' + h + 'x' + d + ' ' + src.format + ' (' + (rbSize / 1048576).toFixed(2) + ' MB)');
+		record = (rb) => getEncoder().copyTextureToBuffer({ texture: src.tex, mipLevel: mip, origin: { x: x0, y: y0, z: three ? z0 : layer } }, { buffer: rb, bytesPerRow: bpr, rowsPerImage: by },
+			{ width: bx * bi.bw, height: by * bi.bh, depthOrArrayLayers: three ? dd : 1 });
+		const rb0 = rowBytes;
+		pack = (m) => { const out = new Uint8Array(rb0 * by * dd); for (let z = 0; z < dd; z++) for (let row = 0; row < by; row++) out.set(m.subarray((z * by + row) * bpr, (z * by + row) * bpr + rb0), (z * by + row) * rb0); return out; };
 	}
-	if (src.kind !== 'texture' || src.desc.sampleCount > 1 || isDepth(src.format)) { logOnce('rbfmt' + src.format, 'readback of ' + src.format + (src.desc.sampleCount > 1 ? ' (multisampled)' : '') + ' not supported'); return; }
-	const mips = src.desc.mipLevelCount, mip = sub % mips, layer = Math.floor(sub / mips);
-	const mw = Math.max(1, src.desc.size.width >> mip), mh = Math.max(1, src.desc.size.height >> mip);
-	const three = src.desc.dimension === '3d', md = three ? Math.max(1, src.desc.size.depthOrArrayLayers >> mip) : 1;
-	const bi = blockInfo(src.format);
-	const x0 = hasBox ? l : 0, y0 = hasBox ? t : 0, z0 = hasBox ? f : 0;
-	const w = hasBox ? r - l : mw, h = hasBox ? b - t : mh, d = hasBox ? bk - f : md;
-	const bx = Math.ceil(w / bi.bw), by = Math.ceil(h / bi.bh), rowBytes = bx * bi.bytes, bpr = Math.ceil(rowBytes / 256) * 256;
-	const MU = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ, rbSize = bpr * by * d;
+	const MU = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
 	const rb = pooledBuffer(rbSize, MU);
 	rbBytes += rbSize; if (rbSize > rbBig) rbBig = rbSize;
-	if (rbSize > 65536) logOnce('rbbig' + src.format + w + 'x' + h, 'read-back of ' + w + 'x' + h + 'x' + d + ' ' + src.format + ' (' + (rbSize / 1048576).toFixed(2) + ' MB)');
 	endPass();
-	getEncoder().copyTextureToBuffer({ texture: src.tex, mipLevel: mip, origin: { x: x0, y: y0, z: three ? z0 : layer } }, { buffer: rb, bytesPerRow: bpr, rowsPerImage: by },
-		{ width: bx * bi.bw, height: by * bi.bh, depthOrArrayLayers: three ? d : 1 });
+	record(rb);
+	if (c) {		// a refresh of the cached copy: no submit of its own, no wait
+		c.refreshing = true;
+		rbRefreshes.push({ rb, rbSize, MU, key, pack });
+		return;
+	}
+	// The first time: the copy is recorded into the open encoder, after the commands that produce the data, and that encoder is submitted at once (the engine maps the
+	// staging resource soon, often next frame, and deferring the submit to the present made it wait 50-300 ms).
 	flush('readback');
 	await rb.mapAsync(GPUMapMode.READ);
-	refreshViews();
-	const data = new Uint8Array(rb.getMappedRange());
-	for (let z = 0; z < d; z++) for (let row = 0; row < by; row++)
-		u8.set(data.subarray((z * by + row) * bpr, (z * by + row) * bpr + rowBytes), addr + z * slicePitch + row * rowPitch);
-	if (key && rowBytes * by * d <= (4 << 20)) {		// kept packed for the frames in between (at most 4 MB each, 64 entries)
-		const bytes = new Uint8Array(rowBytes * by * d);
-		for (let z = 0; z < d; z++) for (let row = 0; row < by; row++) bytes.set(data.subarray((z * by + row) * bpr, (z * by + row) * bpr + rowBytes), (z * by + row) * rowBytes);
-		rbCache.set(key, { frame: presentCount, bytes, rows: by, rowBytes, d });
-		if (rbCache.size > 64) rbCache.delete(rbCache.keys().next().value);
-	}
+	const bytes = pack(new Uint8Array(rb.getMappedRange()));
 	rb.unmap(); releaseBuffer(rb, rbSize, MU);
+	const e = isBuf ? { frame: presentCount, bytes } : { frame: presentCount, bytes, rows, rowBytes, d };
+	rbServe(e, addr, rowPitch, slicePitch);
+	if (key && bytes.length <= (4 << 20)) { rbCache.set(key, e); if (rbCache.size > 64) rbCache.delete(rbCache.keys().next().value); }		// at most 4 MB each, 64 entries
 }
 
 // ---- clears (own passes) ------------------------------------------------------------------------------------------------------------
