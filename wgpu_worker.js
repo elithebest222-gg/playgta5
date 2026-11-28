@@ -947,7 +947,7 @@ let texBytesAlive = 0, texBytesPeak = 0, texCount = 0, bufBytesAlive = 0, bufByt
 // after everything already submitted, so work still in flight reads the old contents; one used by the open encoder goes to the pool only after its submit.
 // TEX_POOL_BYTES at most (the oldest kinds dropped first); ?pool=0 turns it off.
 const POOL_ON = isNode ? process.env.WGPU_POOL === '1' : new URLSearchParams(self.location.search).get('pool') !== '0';
-const TEX_POOL_BYTES = 128 << 20;
+const TEX_POOL_BYTES = 320 << 20;		// (was 128 MB: driving still made ~9 textures and buffers a frame on the N100 Chromebook)
 const texPool = new Map();		// key -> [GPUTexture]
 let texPoolBytes = 0, texMade = 0, texReused = 0, bufMade = 0, bufReused = 0;
 function texPoolKey(desc) { return desc.format + '|' + desc.size.width + 'x' + desc.size.height + 'x' + desc.size.depthOrArrayLayers + '|' + desc.mipLevelCount + '|' + desc.sampleCount + '|' + desc.dimension + '|' + desc.usage + '|' + (desc.viewFormats ? desc.viewFormats.join(',') : ''); }
@@ -1585,7 +1585,7 @@ function stagedBufferUpload(o, offset, size, dataOff) {
 // A vertex or index buffer (nothing else: bind groups hold the others) whose whole contents are replaced while this encoder uses it gets a fresh GPU buffer instead
 // (renamed, as D3D drivers do for a DISCARD map): the draws recorded so far keep the old one, the upload goes into the new one, and no copy or pass break is needed.
 // Old buffers go back to a pool once the GPU is done with them (RENAME_POOL_BYTES at most kept).
-const RENAME_POOL_BYTES = 96 << 20;
+const RENAME_POOL_BYTES = 192 << 20;
 const renamePool = new Map();		// 'bytes|usage' -> [GPUBuffer]
 let renameRetired = [], renamePoolBytes = 0, renamedBuffers = 0;
 function renamable(o) { return (o.bind & 3) !== 0 && (o.bind & (4 | 8 | 0x10 | 0x80)) === 0 && (o.misc & 0x10) === 0 && !o.counter; }
