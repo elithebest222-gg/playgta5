@@ -2256,7 +2256,7 @@ function getPipeline(vsObj, psObj, vsProg, psProg, layout, rtInfo, dsFormat) {
 		// pipeline, hundreds of new pipelines when a new area streams in: the hitches). Draws needing it are skipped until it is ready (a new object appears a frame or two later).
 		bucket.push(T.slice(0, n), PIPELINE_PENDING);
 		c.waiters.push(bucket, bucket.length - 1);
-		compileAsync(c, desc, vbReq);
+		compileForDraw(c, desc, vbReq);
 		return PIPELINE_PENDING;
 	}
 	const pl = compileSync(c, desc, vbReq);
@@ -2330,6 +2330,21 @@ function compileSync(c, desc, vbReq) {
 	pipelineCount++;
 	c.p = pl;
 	return pl;
+}
+// Compiles a draw asked for while playing, at most PLAY_COMPILES at once (?compiles=N; the page sets 1 on Fastest, 2 on Fast and Balanced, 0 = no limit): driving
+// streams in new objects fast, and dozens of pipelines compiling together in Chrome's GPU process held every frame behind them (5 fps while driving on the N100
+// Chromebook). The rest wait in compileQueue, first come first served; their draws are skipped until then, as while any compile runs.
+const PLAY_COMPILES = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('compiles') || 0) | 0);
+const compileQueue = [];
+let playCompiling = 0, compilesQueued = 0;
+function compileForDraw(c, desc, vbReq) {
+	if (!PLAY_COMPILES) { compileAsync(c, desc, vbReq); return; }
+	if (playCompiling >= PLAY_COMPILES) { compileQueue.push(c, desc, vbReq); compilesQueued++; return; }
+	playCompiling++;
+	compileAsync(c, desc, vbReq, () => {
+		playCompiling--;
+		if (compileQueue.length) { const qc = compileQueue.shift(), qd = compileQueue.shift(), qv = compileQueue.shift(); compileForDraw(qc, qd, qv); }
+	});
 }
 function compileAsync(c, desc, vbReq, onDone) {
 	pipelinesPending++;
@@ -4063,6 +4078,7 @@ async function present(id) {
 				cmds: (commandsRun - ov.cmds) / n, fxSkipped: (fxSkipped - ov.fxSkipped) / n, skipFx: SKIP_FX.join(','),
 				segs: [...segAgg].sort((a, b) => b[1].ms - a[1].ms).slice(0, 5).map(([r, e]) => [r, e.ms / n, e.n / n, e.p / n, e.d / n, e.pl / n, e.bg / n, e.rb / n / 1048576, e.vb / n, e.ib / n, e.ind / n, e.oq / n, e.up / n / 1048576, e.rd / n / 1048576]),
 				rbBig: rbBig / 1048576,
+				compQ: compileQueue.length / 3, compiling: playCompiling,
 				passTop: [...passHist].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k2, c]) => [k2, c / n]), depthLoads: depthLoadVariants,
 				// what the game sat waiting for (ms a frame this worker was idle with each kind of GPU answer outstanding), read-backs a frame and how long each took
 				waitRb: (waitedOn.readback - ov.wRb) / n, waitOcc: (waitedOn.occlusion - ov.wOcc) / n, waitFence: (waitedOn.fence - ov.wFence) / n,
