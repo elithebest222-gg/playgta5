@@ -1274,7 +1274,7 @@ function chunkCull(vsProg, psProg, inst) {
 	if (kind === 7 || kind === 8) { if (OCCL && occlHidden(bx)) return 2; keptWhy[7]++; return 0; }		// the ground and the water: only when hidden (they reach the horizon)
 	// moving fast: 15 m (or the minimum, if lower), small things at three times the size, no decals on the ground, trees only within 10 m
 	if (speedFast && kind === 3) return 1;
-	const dist = speedFast && CHUNK.dist > 0 ? Math.min(CHUNK.dist, CHUNK_MIN_DIST, kind === 5 ? 10 : 15) : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 3 : CHUNK.tiny;
+	const dist = speedFast && CHUNK.dist > 0 ? Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 40), kind === 5 ? 25 : 40) : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 2 : CHUNK.tiny;		// moving fast: 40 m (trees 25 m), enough to see the road ahead
 	if (dist > 0 && kind !== 2) {
 		const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy);
 		if (dx * dx + dy * dy > dist * dist) return 1;
@@ -2485,7 +2485,7 @@ let FAST_GAP = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.sear
 let lastCompileFrame = -1000, lastFastModFrame = -1000;
 function compileAllowed(urgent) { return !FAST_GAP || !speedFast || presentCount - lastCompileFrame >= (urgent ? Math.max(1, (FAST_GAP / 3) | 0) : FAST_GAP); }		// people, vehicles, weapons: a third of the gap
 // What matters to play (people, vehicles, weapons: a mission car, a chasing police car, an enemy): never held back while moving fast, and ahead of the scenery in the queue.
-const GAMEPLAY_FX = /^(ped|vehicle|weapon|cloth|hair)/i;
+const GAMEPLAY_FX = /^(ped|vehicle|weapon|cloth|hair|terrain|default_terrain|normal_terrain)/i;		// (and the ground and roads: an invisible road at speed)
 function isGameplayProg(prog) { if (!prog) return false; if (prog.gameplay === undefined) prog.gameplay = GAMEPLAY_FX.test(prog.label || ''); return prog.gameplay; }
 function compileForDraw(c, desc, vbReq, urgent) {
 	if (!PLAY_COMPILES) { compileAsync(c, desc, vbReq); return; }
