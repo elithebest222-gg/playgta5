@@ -4163,23 +4163,26 @@ function benchVariants() {
 	}
 	if (UI_EVERY > 1 || PROBE_EVERY > 1) v.push(['phone, map, sky every 6th frame', ['uiprobes', '6'], () => { UI_EVERY = Math.max(UI_EVERY, 6); PROBE_EVERY = Math.max(PROBE_EVERY, 6); }]);
 	return v;
-}const BENCH_SLOT = (isNode ? 0 : +(new URLSearchParams(self.location.search).get('benchslot') || 0)) || 10000, BENCH_SKIP = Math.min(2000, BENCH_SLOT / 5), BENCH_ROUNDS = 2;		// (?benchslot=ms: tests)
+}const BENCH_SLOT = (isNode ? 0 : +(new URLSearchParams(self.location.search).get('benchslot') || 0)) || 10000, BENCH_SKIP = Math.min(2000, BENCH_SLOT / 5);		// (?benchslot=ms: tests)
 let bench = null, benchLastT = 0;
 function benchSnapshot() { return { OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_COMPILES, POOL_ON, SPEED_CULL, FAST_GAP, FRAME_CAP, UI_EVERY, PROBE_EVERY }; }
 function benchRestore(v) { ({ OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_COMPILES, POOL_ON, SPEED_CULL, FAST_GAP, FRAME_CAP, UI_EVERY, PROBE_EVERY } = v); }
+// The schedule alternates: current settings, variant 1, current, variant 2, ..., current. Each variant is compared with the current-settings slots right before and after
+// it: a drive gets heavier or lighter as it goes (one run fell from 12 to 5 fps over its 3 minutes whatever was on), and a neighbour shares those conditions.
 function benchStart() {
 	if (bench) return;
-	const variants = benchVariants();
-	bench = { saved: benchSnapshot(), variants, slot: -1, t0: 0, stats: variants.map(() => ({ n: 0, sum: 0, worst: 0, hitch: 0 })) };
+	const variants = benchVariants(), order = [0];
+	for (let k = 1; k < variants.length; k++) order.push(k, 0);
+	bench = { saved: benchSnapshot(), variants, order, slot: -1, t0: 0, slots: order.map(() => ({ n: 0, sum: 0, worst: 0, hitch: 0 })) };
 	FRAME_CAP = 0;
 	benchNext(performance.now());
 }
 function benchNext(now) {
 	bench.slot++;
-	const total = bench.variants.length * BENCH_ROUNDS;
+	const total = bench.order.length;
 	benchRestore(bench.saved); FRAME_CAP = 0;
 	if (bench.slot >= total) { benchFinish(); return; }
-	const v = bench.variants[bench.slot % bench.variants.length];
+	const v = bench.variants[bench.order[bench.slot]];
 	v[2]();
 	bench.t0 = now;
 	if (fpsChannel) fpsChannel.postMessage({ benchProgress: { slot: bench.slot + 1, of: total, label: v[0], secondsLeft: Math.round((total - bench.slot) * BENCH_SLOT / 1000) } });
@@ -4189,11 +4192,16 @@ function benchFrame(now) {		// every present while the benchmark runs
 	benchLastT = now;
 	if (now - bench.t0 >= BENCH_SLOT) { benchNext(now); return; }
 	if (now - bench.t0 < BENCH_SKIP || dt > 5000) return;
-	const st = bench.stats[bench.slot % bench.variants.length];
+	const st = bench.slots[bench.slot];
 	st.n++; st.sum += dt; if (dt > st.worst) st.worst = dt; if (dt > 150) st.hitch++;
 }
 function benchFinish() {
-	const rows = bench.variants.map((v, i) => { const st = bench.stats[i]; return { label: v[0], param: v[1], avgMs: st.n ? st.sum / st.n : 0, worstMs: st.worst, hitchesPerMin: st.sum ? st.hitch * 60000 / st.sum : 0, frames: st.n }; });
+	const sum = (list) => list.reduce((a, st) => ({ n: a.n + st.n, sum: a.sum + st.sum, worst: Math.max(a.worst, st.worst), hitch: a.hitch + st.hitch }), { n: 0, sum: 0, worst: 0, hitch: 0 });
+	const row = (label, param, st, near) => ({ label, param, avgMs: st.n ? st.sum / st.n : 0, worstMs: st.worst, hitchesPerMin: st.sum ? st.hitch * 60000 / st.sum : 0, frames: st.n,
+		baseAvgMs: near && near.n ? near.sum / near.n : 0, baseHitchesPerMin: near && near.sum ? near.hitch * 60000 / near.sum : 0 });
+	const baseSlots = bench.slots.filter((_, i) => bench.order[i] === 0);
+	const rows = [row(bench.variants[0][0], null, sum(baseSlots), null)];
+	bench.order.forEach((k, i) => { if (k) rows.push(row(bench.variants[k][0], bench.variants[k][1], bench.slots[i], sum([bench.slots[i - 1], bench.slots[i + 1]]))); });
 	benchRestore(bench.saved);
 	bench = null;
 	if (fpsChannel) fpsChannel.postMessage({ benchResult: rows });
