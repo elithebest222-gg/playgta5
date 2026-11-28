@@ -1464,16 +1464,24 @@ function occlHidden(bx) {
 // the same way and keep their picture in between: an incoming call took 93 draws a frame on the N100 Chromebook. Only a target smaller than the presented picture
 // (never the frame itself, nor a full-screen one), drawn by Scaleform and blits ('im') only: any other effect drawing into it undoes that for good.
 const UI_EVERY = isNode ? +(process.env.WGPU_UI_EVERY || 1) : Math.max(1, Math.min(30, +(new URLSearchParams(self.location.search).get('ui') || 1) | 0));
+// Small pictures the game redraws every frame though they change slowly (?probes=N, the page's low presets: 4): the sky drawn into a tiny target of its own (at most
+// 64x64: the sky's light for the ambient lighting, 5 passes and ~20 draws a frame on the N100 Chromebook) every N frames, the water's ripple simulation (waterTex* into
+// a target of at most 512x512, 3-4 passes) every N/2. Like the interface pictures: decided once the draw's effect is known, and anything else drawn into such a target
+// undoes it for good. t.thr: 'ui', 'sky' or 'wsim' for a target redrawn at a lower rate this way.
+const PROBE_EVERY = isNode ? +(process.env.WGPU_PROBES || 1) : Math.max(1, Math.min(30, +(new URLSearchParams(self.location.search).get('probes') || 1) | 0));
 let presentW = 0, presentH = 0, presentTex = null;
+function throttle(t, thr, every) { t.reflect = new Int32Array(6).fill(-1000000); t.thr = thr; t.ui = thr === 'ui'; t.every = every; t.reflect[0] = presentCount; }
 function waterReflection(t, slice, ps) {
-	const kind = ps.reflKind || (ps.reflKind = /water_?reflection/i.test(ps.label) ? 'water' : /^(sky_system|clouds\w*)::/.test(ps.label) ? 'sky' : /^scaleform/i.test(ps.label) ? 'ui' : /^im(ms)?::/i.test(ps.label) ? 'blit' : 'other');
-	if (t.ui) { if (kind === 'other' || kind === 'water' || kind === 'sky') { t.reflect = null; t.ui = false; t.every = 0; t.reflectNot = true; } return; }
+	const kind = ps.reflKind || (ps.reflKind = /water_?reflection/i.test(ps.label) ? 'water' : /^(sky_system|clouds\w*)::/.test(ps.label) ? 'sky' : /^watertex/i.test(ps.label) ? 'wsim' : /^scaleform/i.test(ps.label) ? 'ui' : /^im(ms)?::/i.test(ps.label) ? 'blit' : 'other');
+	if (t.thr) { if (kind !== t.thr && kind !== 'blit') { t.reflect = null; t.thr = null; t.ui = false; t.every = 0; t.reflectNot = true; } return; }
+	const d = t.desc, flat = d.dimension !== '3d' && d.size.depthOrArrayLayers === 1, w = d.size.width, h = d.size.height;
 	if (kind === 'ui') {
-		const d = t.desc;
-		if (UI_EVERY > 1 && !t.reflect && !t.water && t !== presentTex && presentW && d.dimension !== '3d' && d.size.depthOrArrayLayers === 1 && (d.size.width < presentW * 0.75 || d.size.height < presentH * 0.75)) {
-			t.reflect = new Int32Array(6).fill(-1000000); t.ui = true; t.every = UI_EVERY; t.reflect[0] = presentCount;
-		}
+		if (UI_EVERY > 1 && !t.reflect && !t.water && t !== presentTex && presentW && flat && (w < presentW * 0.75 || h < presentH * 0.75)) throttle(t, 'ui', UI_EVERY);
 		return;
+	}
+	if (PROBE_EVERY > 1 && !t.reflect && !t.water && t !== presentTex && flat) {
+		if (kind === 'sky' && w <= 64 && h <= 64) { throttle(t, 'sky', PROBE_EVERY); return; }
+		if (kind === 'wsim' && w <= 512 && h <= 512) { throttle(t, 'wsim', Math.max(2, PROBE_EVERY >> 1)); return; }
 	}
 	if (kind === 'blit') return;		// neutral: blits go into interface targets and ordinary ones alike
 	if (REFLECT_EVERY <= 1) { if (kind === 'other' && !t.reflect) t.reflectNot = true; return; }
@@ -2926,7 +2934,7 @@ function doDraw(p) {
 	if (S.scissors.length && S.rs) { const rs0 = objs.get(S.rs), c = S.scissors[0]; if (rs0 && rs0.words[7] && (c[2] <= c[0] || c[3] <= c[1])) { noopDraws++; return; } }
 	// a draw into a reflection (REFLECT_EVERY): skipped while that face keeps its picture from an earlier frame
 	const r0 = S.rt[0], t0 = r0.tex ? objs.get(r0.tex) : null;
-	if (t0 && t0.reflect && !t0.ui) {
+	if (t0 && t0.reflect && !t0.thr) {
 		if (!reflectDue(t0, r0.slice)) { ov.reflSkip++; return; }
 		ov.refl++;
 	}
@@ -2954,8 +2962,8 @@ function doDraw(p) {
 		if (pv) { psObj = pv.obj; psProg = pv.prog; }
 		if (lastFitVs !== vsObj || lastFitPs !== psObj) { lastFitVs = vsObj; lastFitPs = psObj; pdirty = true; }
 	} else if (lastFitVs) { lastFitVs = lastFitPs = null; pdirty = true; }
-	if ((REFLECT_EVERY > 1 || UI_EVERY > 1) && psProg && t0 && !t0.reflectNot && t0.reflect !== undefined) waterReflection(t0, r0.slice, psProg);
-	if (t0 && t0.ui) { if (!reflectDue(t0, r0.slice)) { ov.uiSkip++; return; } ov.ui++; }		// an interface picture: decided once its draw is known to be the interface's (waterReflection)
+	if ((REFLECT_EVERY > 1 || UI_EVERY > 1 || PROBE_EVERY > 1) && psProg && t0 && !t0.reflectNot && t0.reflect !== undefined) waterReflection(t0, r0.slice, psProg);
+	if (t0 && t0.thr) { if (!reflectDue(t0, r0.slice)) { ov.uiSkip++; return; } ov.ui++; }		// an interface picture: decided once its draw is known to be the interface's (waterReflection)
 	if (pendingClears.length && (drawReadsPending(vsProg, 0) || drawReadsPending(psProg, 1))) flushPendingClears();
 	prepareDepthProxies(vsProg, 0);
 	if (psProg) prepareDepthProxies(psProg, 1);
