@@ -602,7 +602,22 @@ async function popcycleBytes(id) {
 	return p;
 }
 // Copies [off, off + len) of file id into the heap at dst; returns the bytes copied (fewer at the end of the file).
+// ?iomb=N (opt-in): once the world is shown, the game's reads from the zip at most N MB a second (a token bucket holding one second's worth). At top speed the game
+// streams the city faster than an N100 Chromebook's GPU process can make and upload it (frames of a second); read slower, it loads a little at a time: far things pop in
+// later, and frames keep coming. Loading is never limited.
+let ioRate = 0, ioWorld = false, ioTokens = 0, ioT = 0, ioLimited = 0;
+async function ioThrottle(n) {
+	if (!ioRate || !ioWorld) return;
+	for (;;) {
+		const now = performance.now();
+		ioTokens = Math.min(ioRate, ioTokens + (now - ioT) * ioRate / 1000); ioT = now;
+		if (ioTokens >= Math.min(n, ioRate)) { ioTokens -= n; return; }
+		ioLimited++;
+		await new Promise((r) => setTimeout(r, Math.max(2, (Math.min(n, ioRate) - ioTokens) * 1000 / ioRate)));
+	}
+}
 async function readLocal(id, off, len, dst) {
+	await ioThrottle(len);
 	const f = files[id], file = localFiles[id];
 	if (!file) throw new Error('the file is not in the folder');
 	const end = Math.min(off + len, file.size);
@@ -766,6 +781,8 @@ async function loop() {
 let ready = null;
 async function init(m) {
 	base = m.base; bc = new BroadcastChannel('game-progress'); remoteLog = !!m.log; noHints = !!m.noHints; popCap = parsePop(m.pop);
+	ioRate = Math.max(0, +m.ioMb || 0) * 1048576; ioT = performance.now(); ioTokens = ioRate;
+	if (ioRate) bc.addEventListener('message', (ev) => { if (ev.data && ev.data.world) ioWorld = true; });		// the GPU worker: the world is shown
 	if (m.local) {
 		// The player's folder (index.html): the manifest the engine was given (its entries are the engine's file ids, sizes as on the player's disk) and a File per
 		// entry come with the message. No store: the files are on the disk already.
