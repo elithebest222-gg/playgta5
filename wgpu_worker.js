@@ -1198,6 +1198,12 @@ function frustumOut(bx) {
 	if (behind) return false;		// it crosses the camera's plane: kept
 	return left === 8 || right === 8 || below === 8 || above === 8;
 }
+// Moving fast (?speedcull=1, the page's low presets): while the camera moves more than SPEED_FAST metres a frame (smoothed; ~30 km/h at 25 fps), the draw distance is its
+// minimum and small things go at twice the size: driving and flying stream in new objects all the time, and fewer of them drawn means fewer made, uploaded and drawn.
+// A jump of more than 50 m (a cut, a respawn) is not counted as speed. Back to normal as soon as the camera slows down.
+const SPEED_CULL = isNode ? process.env.WGPU_SPEEDCULL === '1' : new URLSearchParams(self.location.search).get('speedcull') === '1';
+const SPEED_FAST = 0.3;
+let camSpeed = 0, speedFast = false;
 function chunkCull(vsProg, psProg, inst) {
 	const prog = psProg || vsProg;
 	const kind = prog.chunkKind !== undefined ? prog.chunkKind : (prog.chunkKind = chunkKind(prog.label || ''));
@@ -1229,6 +1235,11 @@ function chunkCull(vsProg, psProg, inst) {
 	const cx = chunkCamPos[0], cy = chunkCamPos[1], cz = chunkCamPos[2];
 	if (first) {
 		if (mrt < 3 || kind === 2) { keptWhy[8]++; return 0; }		// the frame's camera from a world object of the G-buffer (first-person arms and weapons may have a projection of their own)
+		if (SPEED_CULL) {
+			const mv = Math.hypot(cx - chunkCam.x, cy - chunkCam.y, cz - chunkCam.z);
+			if (mv < 50) camSpeed = camSpeed * 0.8 + mv * 0.2;
+			speedFast = camSpeed > SPEED_FAST;
+		}
 		chunkCam.frame = presentCount; chunkCam.x = cx; chunkCam.y = cy; chunkCam.z = cz; chunkFrames++;
 		if (OCCL) occlFrameView();
 		frameVP = FRUSTUM ? (OCCL ? occl.VP : viewProjFrom(chunkW, chunkWVP)) : null;
@@ -1245,13 +1256,14 @@ function chunkCull(vsProg, psProg, inst) {
 	const hx = Math.abs(W[0]) * ex + Math.abs(W[4]) * ey + Math.abs(W[8]) * ez, hy = Math.abs(W[1]) * ex + Math.abs(W[5]) * ey + Math.abs(W[9]) * ez, hz = Math.abs(W[2]) * ex + Math.abs(W[6]) * ey + Math.abs(W[10]) * ez;
 	if (frameVP && kind !== 2 && frustumOut(bx)) { frustumCulled++; return 1; }		// wholly behind the camera or off the screen this frame
 	if (kind === 7) { if (OCCL && occlHidden(bx)) return 2; keptWhy[7]++; return 0; }		// the ground: only when hidden (it reaches the horizon)
-	if (CHUNK.dist > 0 && kind !== 2) {
+	const dist = speedFast && CHUNK.dist > 0 ? Math.min(CHUNK.dist, CHUNK_MIN_DIST) : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 2 : CHUNK.tiny;
+	if (dist > 0 && kind !== 2) {
 		const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy);
-		if (dx * dx + dy * dy > CHUNK.dist * CHUNK.dist) return 1;
+		if (dx * dx + dy * dy > dist * dist) return 1;
 	}
-	if (CHUNK.tiny > 0 && kind !== 6) {
+	if (tiny > 0 && kind !== 6) {
 		const dx = wx - cx, dy = wy - cy, dz = wz - cz, r2 = hx * hx + hy * hy + hz * hz, d2 = dx * dx + dy * dy + dz * dz;
-		if (d2 > r2 && r2 < CHUNK.tiny * CHUNK.tiny * d2) return 1;
+		if (d2 > r2 && r2 < tiny * tiny * d2) return 1;
 	}
 	if (OCCL && kind !== 2 && occlHidden(bx)) return 2;
 	keptWhy[7]++;
@@ -4173,6 +4185,7 @@ async function present(id) {
 				segs: [...segAgg].sort((a, b) => b[1].ms - a[1].ms).slice(0, 5).map(([r, e]) => [r, e.ms / n, e.n / n, e.p / n, e.d / n, e.pl / n, e.bg / n, e.rb / n / 1048576, e.vb / n, e.ib / n, e.ind / n, e.oq / n, e.up / n / 1048576, e.rd / n / 1048576]),
 				rbBig: rbBig / 1048576,
 				made: (texMade + bufMade - (ov.made || 0)) / n, reusedRes: (texReused + bufReused - (ov.reusedRes || 0)) / n,
+				fastMove: speedFast,
 				compQ: compileQueue.length / 3, compiling: playCompiling, offScreen: (frustumCulled - (ov.frustum || 0)) / n,
 				passTop: [...passHist].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k2, c]) => [k2, c / n]), depthLoads: depthLoadVariants,
 				// what the game sat waiting for (ms a frame this worker was idle with each kind of GPU answer outstanding), read-backs a frame and how long each took
