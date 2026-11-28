@@ -1049,7 +1049,7 @@ function chunkApplyScale(scale) {
 function chunkKind(label) {
 	const k = label.indexOf('::'), e = (k > 0 ? label.slice(0, k) : label).toLowerCase();
 	if (/terrain/.test(e)) return 7;		// terrain*, default_terrain_wet (the wet ground's layers): the ground, only when hidden
-	if (/^water/.test(e) && !/tex|sim|height|foam/.test(e)) return 7;		// the water's surface: like the ground, left out only when hidden (in the city, behind the buildings); not its simulation passes
+	if (/^water/.test(e) && !/tex|sim|height|foam/.test(e)) return 8;		// the water's surface: like the ground (8: also by WATER_DIST)		// the water's surface: like the ground, left out only when hidden (in the city, behind the buildings); not its simulation passes
 	if (/^(terrain|water|sky|cloud|im$|imms|postfx|deferred|lighting|ptfx|ptxgpu|rmptfx|debug|scaleform|radar|rage_|shadow|ssao|hdao|blur|cascade|mirror|billboard|grass|light|spot|point|capsule|tiled|volume|fog|lens|rain|snow|corona|vfx|cubemap|reflect|seethrough|occlu|stencil|copy|clear|downsample|gpu|cs_|directional|distortion|memory|adaptive|avg|damage|distance|dof|exposure|golf|mlaa|silhouette|skinblend|waveform|rope|cable|blend_2lyr)/.test(e)) return 0;
 	if (/terrain|_wet|shadow/.test(e)) return 0;		// the ground (wet ground layers too) and shadow-only geometry
 	if (/^(ped|cloth|vehicle|weapon|hair)/.test(e)) return 2;
@@ -1213,6 +1213,7 @@ function frustumOut(bx) {
 // Moving fast (?speedcull=1, the page's low presets): while the camera moves more than SPEED_FAST metres a frame (smoothed; ~30 km/h at 25 fps), the draw distance is 15 m
 // (trees 10 m), small things go at three times the size and decals on the ground are left out: driving and flying stream in new objects all the time, and fewer of them drawn means fewer made, uploaded and drawn.
 // A jump of more than 50 m (a cut, a respawn) is not counted as speed. Back to normal as soon as the camera slows down.
+const WATER_DIST = isNode ? 0 : Math.max(0, +(new URLSearchParams(self.location.search).get('waterdist') || 0));
 const SPEED_CULL = isNode ? process.env.WGPU_SPEEDCULL === '1' : new URLSearchParams(self.location.search).get('speedcull') === '1';
 const SPEED_FAST = 0.3;
 let camSpeed = 0, speedFast = false;
@@ -1267,7 +1268,9 @@ function chunkCull(vsProg, psProg, inst) {
 	const wx = lx * W[0] + ly * W[4] + lz * W[8] + W[12], wy = lx * W[1] + ly * W[5] + lz * W[9] + W[13], wz = lx * W[2] + ly * W[6] + lz * W[10] + W[14];
 	const hx = Math.abs(W[0]) * ex + Math.abs(W[4]) * ey + Math.abs(W[8]) * ez, hy = Math.abs(W[1]) * ex + Math.abs(W[5]) * ey + Math.abs(W[9]) * ez, hz = Math.abs(W[2]) * ex + Math.abs(W[6]) * ey + Math.abs(W[10]) * ez;
 	if (frameVP && kind !== 2 && frustumOut(bx)) { frustumCulled++; return 1; }		// wholly behind the camera or off the screen this frame
-	if (kind === 7) { if (OCCL && occlHidden(bx)) return 2; keptWhy[7]++; return 0; }		// the ground: only when hidden (it reaches the horizon)
+	// the water's surface beyond WATER_DIST metres (?waterdist=N, the page's Potato: 60): ~30 draws a frame on the N100 Chromebook, much of it far out to sea
+	if (kind === 8 && WATER_DIST > 0) { const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy); if (dx * dx + dy * dy > WATER_DIST * WATER_DIST) return 1; }
+	if (kind === 7 || kind === 8) { if (OCCL && occlHidden(bx)) return 2; keptWhy[7]++; return 0; }		// the ground and the water: only when hidden (they reach the horizon)
 	// moving fast: 15 m (or the minimum, if lower), small things at three times the size, no decals on the ground, trees only within 10 m
 	if (speedFast && kind === 3) return 1;
 	const dist = speedFast && CHUNK.dist > 0 ? Math.min(CHUNK.dist, CHUNK_MIN_DIST, kind === 5 ? 10 : 15) : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 3 : CHUNK.tiny;
