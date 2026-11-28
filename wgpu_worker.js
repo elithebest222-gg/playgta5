@@ -4172,11 +4172,24 @@ function benchSnapshot() { return { OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_CO
 function benchRestore(v) { ({ OCCL, FRUSTUM, RB_EVERY, MOD_BUDGET, PLAY_COMPILES, POOL_ON, SPEED_CULL, FAST_GAP, FRAME_CAP, UI_EVERY, PROBE_EVERY } = v); }
 // The schedule alternates: current settings, variant 1, current, variant 2, ..., current. Each variant is compared with the current-settings slots right before and after
 // it: a drive gets heavier or lighter as it goes (one run fell from 12 to 5 fps over its 3 minutes whatever was on), and a neighbour shares those conditions.
-function benchStart() {
+// ?autobench=1 (the page, unless ?autobench=0): once a session, after 20 s of moving, the benchmark starts by itself; its slots only run while the camera moves, so
+// a stop at a light or the map screen does not count.
+const AUTO_BENCH = !isNode && new URLSearchParams(self.location.search).get('autobench') === '1';
+let autoMoveT = 0, autoDone = false, autoLastT = 0;
+const AUTO_AFTER = (!isNode && +new URLSearchParams(self.location.search).get('autobenchafter')) || 20000;		// (ms of moving before it starts; tests shorten it)
+const camMoving = () => !SPEED_CULL || camSpeed > 0.05;		// (no speed known without SPEED_CULL: counted as moving)
+function autoBenchStep(now) {
+	const dt = autoLastT ? now - autoLastT : 0;
+	autoLastT = now;
+	if (camMoving() && dt < 5000) autoMoveT += dt;
+	if (autoMoveT >= AUTO_AFTER) { autoDone = true; benchStart(true); }
+}
+function benchStart(auto) {
 	if (bench) return;
 	const variants = benchVariants(), order = [0];
 	for (let k = 1; k < variants.length; k++) order.push(k, 0);
-	bench = { saved: benchSnapshot(), variants, order, slot: -1, t0: 0, slots: order.map(() => ({ n: 0, sum: 0, worst: 0, hitch: 0 })) };
+	bench = { saved: benchSnapshot(), variants, order, auto: !!auto, slot: -1, slotT: 0, slots: order.map(() => ({ n: 0, sum: 0, worst: 0, hitch: 0 })) };
+	benchLastT = performance.now();
 	FRAME_CAP = 0;
 	benchNext(performance.now());
 }
@@ -4187,14 +4200,16 @@ function benchNext(now) {
 	if (bench.slot >= total) { benchFinish(); return; }
 	const v = bench.variants[bench.order[bench.slot]];
 	v[2]();
-	bench.t0 = now;
-	if (fpsChannel) fpsChannel.postMessage({ benchProgress: { slot: bench.slot + 1, of: total, label: v[0], secondsLeft: Math.round((total - bench.slot) * BENCH_SLOT / 1000) } });
+	bench.slotT = 0;
+	if (fpsChannel) fpsChannel.postMessage({ benchProgress: { auto: bench.auto, slot: bench.slot + 1, of: total, label: v[0], secondsLeft: Math.round((total - bench.slot) * BENCH_SLOT / 1000) } });
 }
 function benchFrame(now) {		// every present while the benchmark runs
 	const dt = now - benchLastT;
 	benchLastT = now;
-	if (now - bench.t0 >= BENCH_SLOT) { benchNext(now); return; }
-	if (now - bench.t0 < BENCH_SKIP || dt > 5000) return;
+	if (dt > 5000 || !camMoving()) return;		// standing still (or a long stall): the slot waits
+	bench.slotT += dt;
+	if (bench.slotT >= BENCH_SLOT) { benchNext(now); return; }
+	if (bench.slotT < BENCH_SKIP) return;
 	const st = bench.slots[bench.slot];
 	st.n++; st.sum += dt; if (dt > st.worst) st.worst = dt; if (dt > 150) st.hitch++;
 }
@@ -4206,11 +4221,13 @@ function benchFinish() {
 	const rows = [row(bench.variants[0][0], null, sum(baseSlots), null)];
 	bench.order.forEach((k, i) => { if (k) rows.push(row(bench.variants[k][0], bench.variants[k][1], bench.slots[i], sum([bench.slots[i - 1], bench.slots[i + 1]]))); });
 	benchRestore(bench.saved);
+	const wasAuto = bench.auto;
 	bench = null;
-	if (fpsChannel) fpsChannel.postMessage({ benchResult: rows });
+	if (fpsChannel) fpsChannel.postMessage({ benchResult: rows, auto: wasAuto });
 }
 async function present(id) {
 	if (bench) benchFrame(performance.now());
+	else if (AUTO_BENCH && !autoDone && worldSent && fpsChannel) autoBenchStep(performance.now());
 	if (compileQueue.length) compilePump();		// a compile held back while moving fast may start now
 	if (FRAME_CAP > 0) {
 		const iv = 1000 / FRAME_CAP, now = performance.now();

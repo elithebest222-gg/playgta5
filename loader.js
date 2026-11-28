@@ -33,7 +33,8 @@ self.onmessage = (ev) => {
 	if (m.aheadWait > 0) gq.set('aheadwait', String(m.aheadWait));
 	if (m.waterDist > 0) gq.set('waterdist', String(m.waterDist));
 	if (m.cap > 0) gq.set('cap', String(m.cap));
-	if (m.pool === '0') gq.set('pool', '0');		// no reuse of freed textures and buffers (wgpu_worker.js POOL_ON)
+	if (m.pool === '0') gq.set('pool', '0');
+	if (m.autoBench) gq.set('autobench', '1');		// the benchmark by itself once a session (wgpu_worker.js AUTO_BENCH)		// no reuse of freed textures and buffers (wgpu_worker.js POOL_ON)
 	if (m.fastGap > 0) gq.set('fastgap', String(m.fastGap));		// compiles spaced out while moving fast (wgpu_worker.js FAST_GAP)		// a steady frame rate (wgpu_worker.js FRAME_CAP)		// the water's surface only within N metres (wgpu_worker.js WATER_DIST)		// the title screen waits for this browser's known pipelines (wgpu_worker.js AHEAD_WAIT)		// new shader modules a frame (wgpu_worker.js MOD_BUDGET)		// the sky's light and the water's ripples redrawn every N frames (wgpu_worker.js PROBE_EVERY)		// interface pictures in targets of their own redrawn every N frames (wgpu_worker.js UI_EVERY)		// objects behind the camera or off the screen left out (wgpu_worker.js FRUSTUM)
 	if (m.boxKb > 0) gq.set('boxkb', String(m.boxKb));		// vertex data read for object sizes a frame (wgpu_worker.js BOX_FRAME_BYTES)		// pipelines compiled at once while playing (wgpu_worker.js PLAY_COMPILES)		// repeated read-backs fetched fresh every N frames (wgpu_worker.js RB_EVERY)		// shader effects left out altogether (wgpu_worker.js SKIP_FX)
 	if (m.aheadPlay !== undefined && m.aheadPlay !== 1) gq.set('aheadplay', String(m.aheadPlay));		// pipelines compiled ahead while playing (wgpu_worker.js AHEAD_PLAY)

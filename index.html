@@ -528,6 +528,7 @@ function fpsDetail(d) {
 	const benchShow = (text) => { benchText = text; el.style.display = 'block'; el.replaceChildren('BENCHMARK', Object.assign(document.createElement('small'), { textContent: text })); };
 	fpsCh.onmessage = (ev) => {
 		const d = ev.data;
+		if (d.benchProgress && d.benchProgress.auto) { const b = d.benchProgress; hud.textContent = 'Tuning for this Chromebook while you drive... ' + b.slot + '/' + b.of + ' (\\ shows the table afterwards)'; return; }		// the automatic run: a small line only
 		if (d.benchProgress) { const b = d.benchProgress; benchShow('\n' + b.slot + ' / ' + b.of + ': ' + b.label + ' · about ' + b.secondsLeft + ' s left\nKeep driving around the city until it is done.'); return; }
 		if (d.benchResult) {
 			const rows = d.benchResult, base = rows[0], keep = {};
@@ -554,8 +555,13 @@ function fpsDetail(d) {
 			try { localStorage.setItem('gta5-tuned', JSON.stringify(saved)); localStorage.setItem('gta5-benchwins', JSON.stringify(wins)); } catch (e) { /* not kept */ }
 			const kept = (confirmed.length ? 'Won twice, switched on from your next reload: ' + confirmed.join(', ') + '.' : 'Nothing has won twice yet: settings unchanged.') +
 				(pending.length ? '\nWon this run (switched on if it wins the next run too): ' + pending.join(', ') + '.' : '');
-			benchShow('\n' + rows.map(fmt).join('\n') + '\n\n' + kept + '\nReload the page to use it. (Press \\ again to copy this table; = hides it.)');
 			lastBench = rows.map(fmt).join('\n') + '\n' + kept;
+			if (d.auto) {		// the automatic run: a note at the bottom for 15 s; the table is copied with \\
+				hud.textContent = 'Tuning done. ' + (confirmed.length ? 'From your next reload: ' + confirmed.join(', ') + '.' : pending.length ? 'Promising (checked again next session): ' + pending.join(', ') + '.' : 'Your settings are already the fastest found.');
+				setTimeout(() => { if (/^Tuning done/.test(hud.textContent)) hud.textContent = ''; }, 15000);
+				return;
+			}
+			benchShow('\n' + rows.map(fmt).join('\n') + '\n\n' + kept + '\nReload the page to use it. (Press \\ again to copy this table; = hides it.)');
 			return;
 		}
 		if (d.io) { lastIo = d.io; return; }
@@ -578,7 +584,7 @@ function fpsDetail(d) {
 		if (!gameStarted || e.code !== 'Backslash' || e.ctrlKey || e.altKey || e.metaKey) return;
 		e.stopImmediatePropagation(); e.preventDefault();
 		if (e.repeat) return;
-		if (lastBench) { try { navigator.clipboard.writeText(lastBench); benchShow(benchText + '\n(copied)'); } catch (err) { /* no clipboard */ } return; }
+		if (lastBench) { try { navigator.clipboard.writeText(lastBench); } catch (err) { /* no clipboard */ } benchShow('\n' + lastBench + '\n(copied; = hides it)'); return; }
 		if (benchText) return;		// running
 		benchShow('\nstarting... drive around the city for about 3 minutes');
 		fpsCh.postMessage({ benchStart: true });
@@ -797,7 +803,8 @@ function startEngine(local) {
 		mods: q.get('mods') !== null ? +q.get('mods') : preset.mods || 0,
 		waterDist: +(q.get('waterdist') || preset.waterDist || 0),
 		fastGap: q.get('fastgap') !== null ? +q.get('fastgap') : preset.fastGap || 0,		// ?fastgap=0: compile as usual while moving fast
-		pool: q.get('pool') === '0' ? '0' : '',		// ?pool=0: no reuse of freed textures and buffers (wgpu_worker.js POOL_ON)
+		pool: q.get('pool') === '0' ? '0' : '',
+		autoBench: quality !== 'full' && q.get('autobench') !== '0',		// the benchmark runs by itself once a session while driving (?autobench=0: never)		// ?pool=0: no reuse of freed textures and buffers (wgpu_worker.js POOL_ON)
 		ioMb: +(q.get('iomb') || 0),		// ?iomb=N: the game reads at most N MB a second from the zip once playing (opt-in)
 		cap: q.get('cap') !== null ? +q.get('cap') : +((document.getElementById('fpscap') || {}).value || 0),		// the frame rate choice (?cap=0: none)		// ?waterdist=0: the water's surface to the horizon
 		aheadWait: q.get('aheadwait') !== null ? +q.get('aheadwait') : preset.aheadWait || 0,		// ?aheadwait=0: play as soon as the first view is ready		// ?mods=0: every new shader prepared at once		// ?probes=1: the sky's light and the water's ripples every frame		// ?ui=1: the phone and other interface pictures redrawn every frame		// ?compiles=0: no limit on pipelines compiling at once		// ?rbevery=1: every read-back fetched fresh		// ?pop=2,4: at most 2 passers-by and 4 traffic cars (io_worker.js popcycle.dat); ?pop=0 the game's own numbers
