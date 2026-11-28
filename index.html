@@ -159,7 +159,9 @@ const remoteLog = q.get('log') === '1';
 const postLog = (text) => { if (remoteLog) fetch('/log', { method: 'POST', body: text }).catch(() => {}); };
 const hud = document.getElementById('hud');
 let gameStarted = false;		// the player's folder has been read and the engine started (the setup screen is gone)
-let popWanted = '', popInfo = null;		// the people and traffic limit asked for (?pop / the preset) and what io_worker.js reported once it capped the population table
+let popWanted = '', popInfo = null;
+let gameKey = null;		// (code, down): presses a key for the engine, set by installInput
+if (q.get('drivetest') === '1') window.__driveTest = { started: () => { gameStarted = true; }, keys: (f) => { gameKey = f; } };		// (tests of the benchmark's driver only)		// the people and traffic limit asked for (?pop / the preset) and what io_worker.js reported once it capped the population table
 // Crash reports from the engine threads (prejs.js __crash, loader.js onAbort/onExit): shown in the bottom-left line with a hint when it looks like memory, and posted to the host's log
 // only with ?log=1 (at most 3 per page, ~10 KB each; they were always posted until 2026-10-06, when 10,000 visitors a day made 5,500 posts and a log file per visitor). A normal exit does not report.
 {
@@ -531,6 +533,7 @@ function fpsDetail(d) {
 		if (d.benchProgress && d.benchProgress.auto) { const b = d.benchProgress; hud.textContent = 'Tuning for this Chromebook while you drive... ' + b.slot + '/' + b.of + ' (\\ shows the table afterwards)'; return; }		// the automatic run: a small line only
 		if (d.benchProgress) { const b = d.benchProgress; benchShow('\n' + b.slot + ' / ' + b.of + ': ' + b.label + ' · about ' + b.secondsLeft + ' s left\nKeep driving around the city until it is done.'); return; }
 		if (d.benchResult) {
+			stopDrive();
 			const rows = d.benchResult, base = rows[0], keep = {};
 			const fmt = (r) => r.label.padEnd(32) + (r.avgMs ? (1000 / r.avgMs).toFixed(1) + ' FPS' : '-').padStart(9) + (Math.round(r.avgMs) + ' ms').padStart(8) + ('worst ' + Math.round(r.worstMs) + ' ms').padStart(15) + (r.hitchesPerMin.toFixed(1) + ' hitches/min').padStart(18) + (r.baseAvgMs ? ('  ' + (r.baseAvgMs >= r.avgMs ? '+' : '') + Math.round((r.baseAvgMs / r.avgMs - 1) * 100) + ' % vs current right around it') : '');
 			// kept: an alternative at least 5 % faster on average that does not hitch more (or hitches clearly less at the same speed)
@@ -579,6 +582,23 @@ function fpsDetail(d) {
 		el.replaceChildren(Math.round(d.fps) + ' FPS', Object.assign(document.createElement('small'), { textContent: text }));
 	};
 	let lastBench = '';
+	// The benchmark's driver (the \ key): holds the accelerator and steers left and right in turns, reversing now and then to come off a wall, so the benchmark
+	// measures driving through the city without anyone at the keys. Any key the player presses hands the car back; the benchmark goes on.
+	let drive = 0, driveT0 = 0, driveKeys = new Set();
+	const driveSet = (code, down) => { if (!gameKey) return; gameKey(code, down); if (down) driveKeys.add(code); else driveKeys.delete(code); };
+	const stopDrive = () => { if (!drive) return; clearInterval(drive); drive = 0; for (const c of [...driveKeys]) driveSet(c, false); };
+	const startDrive = () => {
+		if (drive || !gameKey) return;
+		driveT0 = performance.now();
+		drive = setInterval(() => {
+			const t = (performance.now() - driveT0) / 1000, cycle = t % 15;
+			const reverse = cycle >= 13.5;		// 1.5 s back every 15 s
+			const steer = !reverse && (t % 4) >= 3.3 ? (Math.floor(t / 4) % 2 ? 'KeyD' : 'KeyA') : '';
+			driveSet('KeyW', !reverse); driveSet('KeyS', reverse);
+			driveSet('KeyA', steer === 'KeyA'); driveSet('KeyD', steer === 'KeyD');
+		}, 100);
+	};
+	addEventListener('keydown', (e) => { if (drive && e.isTrusted && e.code !== 'Backslash' && e.code !== 'Equal') stopDrive(); }, true);		// the player takes the car back
 	// the \ key: start the benchmark (or, once it is done, copy its table to paste somewhere)
 	addEventListener('keydown', (e) => {
 		if (!gameStarted || e.code !== 'Backslash' || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -586,8 +606,9 @@ function fpsDetail(d) {
 		if (e.repeat) return;
 		if (lastBench) { try { navigator.clipboard.writeText(lastBench); } catch (err) { /* no clipboard */ } benchShow('\n' + lastBench + '\n(copied; = hides it)'); return; }
 		if (benchText) return;		// running
-		benchShow('\nstarting... drive around the city for about 3 minutes');
+		benchShow('\nstarting... get in a car: it drives by itself for about 3 minutes (press any key to take over)');
 		fpsCh.postMessage({ benchStart: true });
+		startDrive();
 	}, true);
 	const isToggle = (e) => gameStarted && e.code === 'Equal' && !e.ctrlKey && !e.altKey && !e.metaKey;
 	addEventListener('keydown', (e) => {
@@ -931,6 +952,7 @@ function installInput(memory, block) {
 	// and U/O (target left/right) press the same keys for the engine; the real numpad keeps working.
 	const FLY_ALIAS = { KeyI: 'Numpad8', KeyK: 'Numpad2', KeyJ: 'Numpad4', KeyL: 'Numpad6', KeyU: 'Numpad7', KeyO: 'Numpad9' };
 	const held = new Set();
+	gameKey = (code, down) => { const vk = VK[code]; if (vk) Atomics.store(keys, vk, down ? 0x80 : 0); };		// for the benchmark's driver (autoDrive)
 	const syncFlyAlias = () => { for (const [src, target] of Object.entries(FLY_ALIAS)) Atomics.store(keys, VK[target], held.has(src) || held.has(target) ? 0x80 : 0); };
 	addEventListener('keydown', (e) => {
 		if (passThrough(e)) return;
