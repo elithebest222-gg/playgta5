@@ -399,6 +399,7 @@ function freezeText(now) {
 	}
 	if (io && io.open) lines.push('game data: ' + io.open + ' reads open, oldest ' + io.oldestS + ' s: ' + io.oldestPath);
 	else if (io) lines.push('game data: no read waiting');
+	if (io && io.wanted) for (const w of io.wanted) lines.push('game asked for (' + w.ago + ' s ago' + (w.upcoming ? ', not issued yet' : '') + '): ' + w.path.slice(-60) + ' @' + w.off + (w.inZip ? '' : ' MISSING FROM THE ZIP'));
 	if (io && io.slots !== undefined) lines.push('read slots ' + io.slots + ', requested and not taken ' + io.untaken + ', found late ' + io.rescued);
 	if (gameMem) { const rv = /resource virtual (\d+)\/(\d+) MB/.exec(gameMem); lines.push('game memory: ' + (rv ? 'resource ' + rv[1] + ' of ' + rv[2] + ' MB' + (+rv[1] > +rv[2] * 0.95 ? ' (FULL)' : '') : gameMem.replace(/^.*?mem:\s*/, '').slice(0, 110))); }
 	for (const k of Object.keys(streamDev)) lines.push(streamDev[k].replace(/^.*?streaming dev/, 'streaming dev').slice(0, 120));
