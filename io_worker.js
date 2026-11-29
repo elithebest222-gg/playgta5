@@ -479,12 +479,21 @@ let localFiles = null;		// file id -> File (null: not in the player's folder); n
 // The page's overlay ('=' key): the game's reads from the player's zip or folder each second, how long it waited for them (on average, the longest), and how much of a
 // compressed zip was unpacked (and how long that took): a slow disk, a zip on a network drive or a compressed zip show here. Posted on 'game-fps' every second.
 const ioStat = { n: 0, ms: 0, max: 0, bytes: 0, unpackN: 0, unpackMs: 0, unpackBytes: 0, t: 0 };
-let ioChannel = null;
+let ioChannel = null, rescued = 0, lastSeen = -1;
 const readsOpen = new Map();		// slot -> [start time, path]: reads the game is waiting for (the page's freeze note names the oldest)
 function oldestRead(now) {
 	let t = Infinity, path = '';
 	for (const [t0, p] of readsOpen.values()) if (t0 < t) { t = t0; path = p; }
-	return readsOpen.size ? { open: readsOpen.size, oldestS: Math.round((now - t) / 100) / 10, oldestPath: path } : { open: 0 };
+	const o = readsOpen.size ? { open: readsOpen.size, oldestS: Math.round((now - t) / 100) / 10, oldestPath: path } : { open: 0 };
+	o.rescued = rescued;		// requests found only by the timed rescan (see loop)
+	if (table) {		// slots the engine marked requested that are not taken yet (should be none for long)
+		views();
+		const bell = Math.floor(table / 4), n = Atomics.load(HEAP32, bell + 1);
+		let waiting = 0;
+		for (let i = 0; i < n; i++) if (Atomics.load(HEAP32, bell + 16 + 16 * i) === 1) waiting++;
+		o.untaken = waiting; o.slots = n;
+	}
+	return o;
 }
 function postIoStat() {
 	const now = performance.now(), s = Math.max(0.001, (now - ioStat.t) / 1000);
@@ -778,10 +787,16 @@ async function loop() {
 		const seen = Atomics.load(HEAP32, bell);		// read before the scan: a request posted during the scan changes the doorbell and the wait below returns at once
 		const n = Atomics.load(HEAP32, bell + 1);
 		for (let slot = 0; slot < n; slot++)
-			if (Atomics.compareExchange(HEAP32, bell + 16 + 16 * slot, 1, 3) === 1)
+			if (Atomics.compareExchange(HEAP32, bell + 16 + 16 * slot, 1, 3) === 1) {
+				if (seen === lastSeen) rescued++;		// found by the timed rescan below, not by a doorbell
 				serve(slot);
+			}
+		lastSeen = seen;
 		drainHints(bell);
-		const r = Atomics.waitAsync(HEAP32, bell, seen);
+		// A request whose doorbell rang before its slot said "requested" was only seen at the next request, and when the thread that made it was the one every other read
+		// waits behind (the streamer's reader), no next request ever came: the game waited for good with its reads "in flight" and none here (driving with ?lowargs=0,
+		// "IO 9", nothing open). The slots are scanned again at least every 100 ms whatever the doorbell says.
+		const r = Atomics.waitAsync(HEAP32, bell, seen, 100);
 		if (r.async) await r.value;
 	}
 }
