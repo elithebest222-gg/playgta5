@@ -692,9 +692,11 @@ addEventListener('pagehide', () => { try { new BroadcastChannel('game-io').postM
 // The lowest world the game's own settings allow: distance scaling, population density and variety, ped and vehicle detail at their minimum, no shadows (-shadowQuality=-1,
 // below the menu's lowest), the simplest reflections, particles and grass, quarter-size textures; and the post effects with a command-line switch at their lowest too
 // (-postFX=0: Normal, which also keeps the bokeh depth of field away: its geometry shader cannot be translated to WebGPU; water Normal; anisotropic filtering off).
-// No -pedVariety=0 / -vehicleVariety=0 (?variety=0 puts them back): at the lowest variety the engine keeps very few character and car models, and "Complications" stuck on
-// the stairs of the house with one model request per streaming device never issued (nothing pending, no read); the population cap (2 people, 4 cars) keeps the count low anyway.
-const LOW_ARGS = () => ['-textureQuality=0', ...(q.get('variety') === '0' ? ['-pedVariety=0', '-vehicleVariety=0'] : []), '-shadowQuality=' + (q.get('shadows') === '1' ? 0 : -1), '-reflectionQuality=0', '-particleQuality=0',
+// The game's memory switches, on every preset (Full included): lowest texture quality and character/car variety. The "Complications" freeze in Michael's house was the
+// engine's resource memory full ("resource virtual 1265/1280 MB" in its own report): the mission's next models could not be loaded and the game waited for them for good.
+// ?variety=1 / ?texq=1 leave the game's own choice for one of them.
+const MEM_ARGS = () => [...(q.get('texq') === '1' ? [] : ['-textureQuality=0']), ...(q.get('variety') === '1' ? [] : ['-pedVariety=0', '-vehicleVariety=0'])];
+const LOW_ARGS = () => [...MEM_ARGS(), '-shadowQuality=' + (q.get('shadows') === '1' ? 0 : -1), '-reflectionQuality=0', '-particleQuality=0',
 	'-grassQuality=0', '-cityDensity=0', '-lodScale=0', '-pedLodBias=0', '-vehicleLodBias=0', '-postFX=0', '-waterQuality=0', '-anisotropicQualityLevel=0'];
 // Fastest, Fast and Balanced differ only in resolution: the same lowest world, effects off (EFFECTS_OFF) and reflections redrawn every 30th frame (wgpu_worker.js REFLECT_EVERY).
 // On a 4-thread Chromebook (Intel N100) the frame time is set mostly by the number of draws (~1,100 at the lowest settings), not by pixels: resolution buys some frames, not all.
@@ -720,7 +722,7 @@ const QUALITY = {
 		about: '480p (854x480), sharpened up to your screen, blood on people; otherwise the same as Fastest: ' + LOW_ABOUT }),
 	balanced: Object.assign({}, LOW_SPEED, { label: 'Balanced', scale: 0.75, cap: [960, 540], skipFx: SKIP_LOW,
 		about: '540p at most (960x540), blood on people; otherwise the same as Fastest: ' + LOW_ABOUT + ' For Chromebooks and laptops.' }),
-	full: { label: 'Full', scale: 1, cap: [3840, 2160], args: () => [], reflect: 1, effectsOff: false, chunk: '0', occl: false,
+	full: { label: 'Full', scale: 1, cap: [3840, 2160], args: MEM_ARGS, reflect: 1, effectsOff: false, chunk: '0', occl: false,
 		about: 'Native resolution and the game\'s own settings (effects the other presets turned off come back). For gaming PCs.' },
 };
 // The device's default: Fastest on a Chromebook or with 4 or fewer CPU threads (an N100 Chromebook: 15 fps on Fastest, Chrome's GPU process the limit; the low-memory
@@ -788,7 +790,7 @@ function startEngine(local) {
 	const preset = QUALITY[lowMemory ? 'fast' : quality];
 	// ?lowargs=0: the preset without the engine's lowest-world switches (only shadows stay off): to tell whether one of them is what a mission gets stuck on
 	// ("Complications", the stairs: 8 streaming requests never issued)
-	const QUALITY_ARGS = q.get('lowargs') === '0' ? ['-shadowQuality=-1'] : lowMemory ? LOW_ARGS() : preset.args();
+	const QUALITY_ARGS = q.get('lowargs') === '0' ? ['-shadowQuality=-1', ...MEM_ARGS()] : lowMemory ? LOW_ARGS() : preset.args();
 	// Fewer engine threads on a CPU with 4 or fewer: the engine sizes its worker pools from the core count, and on a Chromebook those threads compete with the main
 	// thread and the GPU worker, which set the frame rate (in the low-memory profile, 2 cores = 54 threads instead of 80-116, ~20 MB each)
 	// On a 4-thread CPU (Intel N100) the engine gets 2 cores whatever the preset: its job threads then leave the other two to the GPU worker, the GPU process and the page.
