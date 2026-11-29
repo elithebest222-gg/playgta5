@@ -1,17 +1,4 @@
-# Copies this repository to another GitHub repository: every push to main, or by hand
-# (Actions tab > "Copy to another repository" > Run workflow).
-#
-# One-time setup, in THIS repository's Settings:
-#  1. Secrets and variables > Actions > Variables > New repository variable:
-#       COPY_TO_REPO = owner/name of the repository to copy into (it must already exist)
-#  2. Secrets and variables > Actions > Secrets > New repository secret:
-#       COPY_TO_TOKEN = a personal access token that can push to that repository
-#       (github.com/settings/personal-access-tokens: fine-grained, only that repository,
-#        "Contents: Read and write"; add "Workflows: Read and write" too, because this file is copied along)
-#
-# The target's main branch and tags are overwritten with this repository's: anything committed
-# only there is lost. Leave COPY_TO_REPO unset to turn the copying off.
-name: Copy to another repository
+name: Copy to another repository subfolder
 
 on:
   push:
@@ -27,21 +14,32 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ vars.COPY_TO_REPO != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout source repository
+        uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          persist-credentials: false
+          path: source
 
-      - name: Push main and tags to the other repository
-        env:
-          TARGET: ${{ vars.COPY_TO_REPO }}
-          TOKEN: ${{ secrets.COPY_TO_TOKEN }}
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.COPY_TO_REPO }}
+          token: ${{ secrets.COPY_TO_TOKEN }}
+          path: target
+
+      - name: Sync files to games/roblox
         run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error::The COPY_TO_TOKEN secret is not set (see the top of this file)."
-            exit 1
+          mkdir -p target/games/roblox
+          # Mirror source into target/games/roblox, deleting removed files, excluding .git and .github
+          rsync -av --delete --exclude='.git' --exclude='.github' source/ target/games/roblox/
+
+          cd target
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@://github.com"
+
+          git add games/roblox
+          if git diff --staged --quiet; then
+            echo "No changes to sync."
+          else
+            git commit -m "Sync Roblox files from ${{ github.repository }}@${{ github.sha }}"
+            git push
           fi
-          git remote add target "https://x-access-token:${TOKEN}@github.com/${TARGET}.git"
-          git push --force target HEAD:refs/heads/main
-          git push --force --tags target
-          echo "Copied $(git rev-parse --short HEAD) to https://github.com/${TARGET}"
