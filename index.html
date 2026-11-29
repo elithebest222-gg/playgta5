@@ -515,8 +515,13 @@ async function importGameSavesChecked(list) {
 	try {
 		const st = db.transaction('files', 'readonly').objectStore('files');
 		const keys = (await idbReq(st.getAllKeys())).filter((k) => typeof k === 'string');
-		const prof = keys.map((k) => /^(\/userdata\/.*\/Profiles\/[^/]+\/)/.exec(k)).find(Boolean);
-		if (!prof) throw new Error('save once in the game first (finish a mission or sleep in a safehouse bed), reload, then load your save files: the game has to make its save folder before they can go in');
+		// the folder of a save the game made here (this build's own layout, whatever it is), else its Profiles/<id>/ folder
+		const prof = keys.map((k) => /^(\/userdata\/.*\/)SGTA5\d{4}(\.bak)?$/i.exec(k)).find(Boolean) || keys.map((k) => /^(\/userdata\/.*\/Profiles\/[^/]+\/)/.exec(k)).find(Boolean);
+		if (!prof) {
+			const have = keys.filter((k) => k.startsWith('/userdata/')).map((k) => k.replace(/^\/userdata\/Documents\//, ''));
+			throw new Error('no save from the game is in this browser yet (' + (have.length ? 'it has: ' + have.slice(0, 6).join(', ') + (have.length > 6 ? ' and ' + (have.length - 6) + ' more' : '') : 'it has no game files at all') +
+				'). Save in the game until the note "Game saved" shows at the bottom right (finish a mission, or sleep in a safehouse bed), reload this page, then load your save files');
+		}
 		const dir = prof[1];
 		const used = new Set(keys.filter((k) => k.startsWith(dir)).map((k) => k.slice(dir.length)));
 		const named = new Map(), others = [];
