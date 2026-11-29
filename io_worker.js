@@ -512,8 +512,12 @@ let lcacheBytes = 0, localErrors = 0;
 const LOCAL_READS_MAX = 4;
 let localReading = 0;
 const localQueue = [];
-async function readBlob(blob) {
-	if (localReading >= LOCAL_READS_MAX) await new Promise((res) => localQueue.push(res));		// the finishing read hands its turn over (the count stays)
+// Reads of the game's sound (x64/audio/: cutscene speech and music, radio, engine sounds) go first and may use AUDIO_EXTRA reads more: the game times a cutscene by its
+// sound, so a sound stream that waited behind the models and textures a cutscene loads all at once made the cutscene play slowly and the sound break up.
+const AUDIO_EXTRA = 2;
+const isAudioFile = (id) => !!files[id] && /(^|\/)audio\//i.test(files[id].path);
+async function readBlob(blob, urgent) {
+	if (localReading >= LOCAL_READS_MAX + (urgent ? AUDIO_EXTRA : 0)) await new Promise((res) => { if (urgent) localQueue.unshift(res); else localQueue.push(res); });		// the finishing read hands its turn over (the count stays)
 	else localReading++;
 	try { return new Uint8Array(await blob.arrayBuffer()); }
 	finally { const next = localQueue.shift(); if (next) next(); else localReading--; }
@@ -526,7 +530,7 @@ function localError(path, e) {
 	log('[io] ' + text);
 	if (localErrors++ < 3 && bc) bc.postMessage({ ioError: text });
 }
-function localBlock(id, block) {
+function localBlock(id, block, urgent) {
 	const key = id * 1048576 + block;
 	const hit = lcache.get(key);
 	if (hit) { lcache.delete(key); lcache.set(key, hit); return hit; }
@@ -534,7 +538,7 @@ function localBlock(id, block) {
 	if (!p) {
 		p = (async () => {
 			const file = localFiles[id], a = block * LBS;
-			const data = await readBlob(file.slice(a, Math.min(file.size, a + LBS)));
+			const data = await readBlob(file.slice(a, Math.min(file.size, a + LBS)), urgent);
 			report(data.length); tally(files[id], data.length);
 			lcache.set(key, data); lcacheBytes += data.length;
 			while (lcacheBytes > LCACHE_MAX) { const old = lcache.keys().next().value; lcacheBytes -= lcache.get(old).length; lcache.delete(old); }
@@ -650,7 +654,7 @@ async function readLocal(id, off, len, dst) {
 		return end - off;
 	}
 	if (end - off >= LBS) {
-		const data = await readBlob(file.slice(off, end));
+		const data = await readBlob(file.slice(off, end), isAudioFile(id));
 		report(data.length); tally(f, data.length);
 		views();
 		HEAPU8.set(data, dst);
@@ -659,7 +663,7 @@ async function readLocal(id, off, len, dst) {
 	let done = 0;
 	while (off + done < end) {
 		const pos = off + done, block = Math.floor(pos / LBS);
-		const cached = localBlock(id, block), data = cached instanceof Uint8Array ? cached : await cached;
+		const cached = localBlock(id, block, isAudioFile(id)), data = cached instanceof Uint8Array ? cached : await cached;
 		const at = pos - block * LBS, n = Math.min(end - pos, data.length - at);
 		if (n <= 0) break;
 		views();
