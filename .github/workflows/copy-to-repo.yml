@@ -26,7 +26,7 @@ jobs:
           token: ${{ secrets.COPY_TO_TOKEN }}
           path: target
 
-      - name: Sync files to games/roblox
+      - name: Sync files to games/gta5
         run: |
           mkdir -p target/games/gta5
           # Mirror source into target/games/gta5, deleting removed files, excluding .git and .github
@@ -34,12 +34,12 @@ jobs:
 
           cd target
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@://github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add games/roblox
+          git add games/gta5
           if git diff --staged --quiet; then
             echo "No changes to sync."
           else
-            git commit -m "Sync Roblox files from ${{ github.repository }}@${{ github.sha }}"
+            git commit -m "Sync GTA 5 files from ${{ github.repository }}@${{ github.sha }}"
             git push
           fi
