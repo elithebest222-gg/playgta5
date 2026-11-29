@@ -480,12 +480,18 @@ let localFiles = null;		// file id -> File (null: not in the player's folder); n
 // compressed zip was unpacked (and how long that took): a slow disk, a zip on a network drive or a compressed zip show here. Posted on 'game-fps' every second.
 const ioStat = { n: 0, ms: 0, max: 0, bytes: 0, unpackN: 0, unpackMs: 0, unpackBytes: 0, t: 0 };
 let ioChannel = null;
+const readsOpen = new Map();		// slot -> [start time, path]: reads the game is waiting for (the page's freeze note names the oldest)
+function oldestRead(now) {
+	let t = Infinity, path = '';
+	for (const [t0, p] of readsOpen.values()) if (t0 < t) { t = t0; path = p; }
+	return readsOpen.size ? { open: readsOpen.size, oldestS: Math.round((now - t) / 100) / 10, oldestPath: path } : { open: 0 };
+}
 function postIoStat() {
 	const now = performance.now(), s = Math.max(0.001, (now - ioStat.t) / 1000);
 	if (ioStat.t) {
 		if (!ioChannel) ioChannel = new BroadcastChannel('game-fps');
 		ioChannel.postMessage({ io: { reads: ioStat.n / s, mb: ioStat.bytes / s / 1048576, avgMs: ioStat.n ? ioStat.ms / ioStat.n : 0, maxMs: ioStat.max, waitMs: ioStat.ms / s,
-			unpacks: ioStat.unpackN / s, unpackMs: ioStat.unpackMs / s, unpackMB: ioStat.unpackBytes / s / 1048576, compressed: inflatedCache.size + inflating.size > 0 } });
+			unpacks: ioStat.unpackN / s, unpackMs: ioStat.unpackMs / s, unpackMB: ioStat.unpackBytes / s / 1048576, compressed: inflatedCache.size + inflating.size > 0, ...oldestRead(now) } });
 	}
 	ioStat.t = now; ioStat.n = ioStat.ms = ioStat.max = ioStat.bytes = ioStat.unpackN = ioStat.unpackMs = ioStat.unpackBytes = 0;
 }
@@ -666,6 +672,7 @@ async function serve(slot) {
 	const dst = (HEAP32[w + 4] >>> 0) + (HEAP32[w + 5] >>> 0) * 4294967296;
 	let len = HEAP32[w + 6];
 	let result = -1;
+	readsOpen.set(slot, [performance.now(), files[id] ? files[id].path : 'file #' + id]);
 	try {
 		const f = files[id];
 		noteRequest(off, len); netStat.demand++;
@@ -713,6 +720,7 @@ async function serve(slot) {
 		if (localFiles) localError(files[id] ? files[id].path : 'file #' + id, e);
 		else log('[io] read failed: ' + e.message);
 	}
+	readsOpen.delete(slot);
 	views();
 	Atomics.store(HEAP32, w + 7, result);
 	Atomics.store(HEAP32, w, 2);

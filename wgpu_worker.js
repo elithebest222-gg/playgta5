@@ -3489,7 +3489,16 @@ let readbacksInFlight = 0, readbacksDone = 0, readbackMs = 0, resolvesInFlight =
 const waitedOn = { readback: 0, occlusion: 0, fence: 0 };		// ms this worker sat idle while each kind of GPU answer was outstanding (the overlay)
 function mapResolves(res) {
 	resolvesInFlight++;
+	let fin = false;
+	const tmo = setTimeout(() => {		// see STALL_WAIT: the game may wait for these; "visible" lets it go on
+		if (fin) return; fin = true; resolvesInFlight--;
+		stallSkips.occlusion = (stallSkips.occlusion || 0) + 1; logOnce('stalloccl', 'stall: occlusion results took over ' + STALL_WAIT + ' ms, answered visible');
+		for (let j = 0; j < res.layout.length; j += 3) queryStore(res.layout[j].q, OCCLUSION_VISIBLE_COUNT, res.layout[j].seq);
+	}, STALL_WAIT);
 	res.map.mapAsync(GPUMapMode.READ).then(() => {
+		clearTimeout(tmo);
+		if (fin) { res.map.unmap(); releaseBuffer(res.map, res.size, res.MU); releaseBuffer(res.rb, res.size, res.RU); return; }
+		fin = true;
 		resolvesInFlight--;
 		const v = new BigUint64Array(res.map.getMappedRange());
 		const L = res.layout;
@@ -3501,7 +3510,7 @@ function mapResolves(res) {
 		}
 		res.map.unmap();
 		releaseBuffer(res.map, res.size, res.MU); releaseBuffer(res.rb, res.size, res.RU);
-	}, () => { resolvesInFlight--; res.map.destroy(); res.rb.destroy(); });
+	}, () => { clearTimeout(tmo); if (!fin) { fin = true; resolvesInFlight--; } res.map.destroy(); res.rb.destroy(); });
 }
 // after a submit: complete events once the GPU has caught up
 // The game's GPU fences (D3D11 event queries): it waits on them to pace its frames (a frame or two ahead of the GPU) and before it reuses memory the GPU may still read.
@@ -4315,7 +4324,7 @@ async function present(id) {
 	if (compileQueue.length) compilePump();		// a compile held back while moving fast may start now
 	if (FRAME_CAP > 0) {
 		const iv = 1000 / FRAME_CAP, now = performance.now();
-		if (capNext - now > 1) await new Promise((r) => setTimeout(r, capNext - now));
+		if (capNext - now > 1) await new Promise((r) => setTimeout(r, Math.min(capNext - now, 1000)));
 		capNext = Math.max(performance.now(), capNext) + iv;		// the next slot: one interval after this present (a late frame does not make the next ones rush)
 	}
 	const t = objs.get(id);
@@ -4495,8 +4504,41 @@ async function present(id) {
 	frameSlotDone[ubo.slot] = device.queue.onSubmittedWorkDone();
 	ubo.slot = (ubo.slot + 1) % FRAME_SLOTS; ubo.chunk = 0; ubo.off = 0; ubo.frame++;
 	const tw0 = performance.now();
-	if (frameSlotDone[ubo.slot]) await frameSlotDone[ubo.slot];		// the ring slot we are about to reuse must be idle
+	if (frameSlotDone[ubo.slot]) { setStage('frame slot'); await waitAtMost(frameSlotDone[ubo.slot], 'frame slot'); frameSlotDone[ubo.slot] = null; setStage('commands'); }		// the ring slot we are about to reuse must be idle
 	fr.wait += performance.now() - tw0;
+}
+
+// ---- stall watchdog ---------------------------------------------------------------------------------------------------------------
+// A picture that stops for good while the game's sound goes on ("Complications", the stairs: the frame counter shows --) is a wait that never ends: this worker waiting for
+// the GPU (a fence, a frame slot), the game waiting for an answer from here (a read-back, an occlusion result), or the game no longer sending frames. Waits for the GPU
+// here go on after STALL_WAIT ms whatever the GPU says (every later write is ordered on the queue after the work submitted; a stale answer is a glitch, a freeze is the
+// end of the game), and a stall of more than 3 s is reported to the page with what this worker was doing (the top right corner), so a screenshot says where it stuck.
+const STALL_WAIT = 2500;
+let stage = 'start', stageT = 0, lastOp = 0;
+const stallSkips = {};
+function setStage(s) { stage = s; stageT = performance.now(); }
+function waitAtMost(promise, what) {
+	let timer = 0;
+	const late = new Promise((res) => { timer = setTimeout(() => { stallSkips[what] = (stallSkips[what] || 0) + 1; logOnce('stall' + what, 'stall: no answer for ' + what + ' in ' + STALL_WAIT + ' ms, going on'); res(); }, STALL_WAIT); });
+	return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+function stallState() {
+	refreshViews();
+	const head = Atomics.load(i32, ringW), tail = Atomics.load(i32, ringW + 1);
+	return { stage, stageS: Math.round((performance.now() - stageT) / 100) / 10, lastOp, ringBytes: (head - tail + ringSize) % ringSize, readbacks: readbacksInFlight, resolves: resolvesInFlight,
+		fences: fencesInFlight, compiles: compileQueue.length, skips: Object.entries(stallSkips).map(([k, n]) => k + ' ' + n).join(', ') };
+}
+let stallTimer = 0, stallPosted = 0;
+function startStallWatch() {
+	if (isNode || stallTimer) return;
+	stallTimer = setInterval(() => {
+		if (!worldSent || !lastPresentT) return;
+		const since = performance.now() - lastPresentT;
+		if (since < 3000) { stallPosted = 0; return; }
+		const st = stallState();
+		if (stallPosted++ === 0) logLine('stall: no frame for ' + (since / 1000).toFixed(1) + ' s: ' + JSON.stringify(st));
+		(progressChannel || (progressChannel = new BroadcastChannel('game-progress'))).postMessage({ gpuStall: Object.assign({ s: Math.round(since / 1000) }, st) });
+	}, 1000);
 }
 
 // ---- command dispatcher ---------------------------------------------------------------------------------------------------------------
@@ -4531,6 +4573,7 @@ async function runCommands(tail, head) {
 	while (tail !== head) {
 		const base = ringW + (tail >> 2);
 		const op = u32[base], n = u32[base + 1];
+		lastOp = op;
 		if (op === OP.WRAP) { tail = RING_DATA; continue; }
 		const p = base + 2;
 		if (pendingClears.length) {		// see CLEAR_SAFE
@@ -4565,7 +4608,9 @@ async function runCommands(tail, head) {
 		case 8 /* FENCE */: {
 			flush('fence');
 			const tw = performance.now();
-			await device.queue.onSubmittedWorkDone();
+			setStage('fence');
+			await waitAtMost(device.queue.onSubmittedWorkDone(), 'fence');
+			setStage('commands');
 			fr.wait += performance.now() - tw;		// the engine waits for the GPU here (the overlay's "waiting for the GPU")
 			refreshViews();
 			const addr = u32[p] + u32[p + 1] * 4294967296;
@@ -4610,14 +4655,16 @@ async function runCommands(tail, head) {
 		case 29 /* SET_RASTER */: if (S.rs !== u32[p]) pdirty = true; S.rs = u32[p]; break;
 		case 30 /* SET_VIEWPORTS */: { const c = u32[p], vs = S.viewports; vs.length = c; for (let i = 0; i < c; i++) { const v = vs[i] || (vs[i] = [0, 0, 0, 0, 0, 0]); for (let k = 0; k < 6; k++) v[k] = f32[p + 1 + i * 6 + k]; } break; }
 		case 31 /* SET_SCISSORS */: { const c = u32[p], ss = S.scissors; ss.length = c; for (let i = 0; i < c; i++) { const r = ss[i] || (ss[i] = [0, 0, 0, 0]); for (let k = 0; k < 4; k++) r[k] = u32[p + 1 + i * 4 + k]; } break; }
-		case 32 /* DRAW */: if (!isNode && !shaderSourcesReady()) { await ensureShaderSources(); refreshViews(); } doDraw(p); if (debugPsProbe) { await probeSmallSrvs(); refreshViews(); } if (debugDraw && drawCount > debugDraw && drawCount <= debugDraw + debugDrawN) { await probeTarget(); refreshViews(); } if (nanHuntState === 2) { await nanScanAfterDraw(); refreshViews(); } break;
+		case 32 /* DRAW */: if (!isNode && !shaderSourcesReady()) { setStage('shader sources'); await ensureShaderSources(); setStage('commands'); refreshViews(); } doDraw(p); if (debugPsProbe) { await probeSmallSrvs(); refreshViews(); } if (debugDraw && drawCount > debugDraw && drawCount <= debugDraw + debugDrawN) { await probeTarget(); refreshViews(); } if (nanHuntState === 2) { await nanScanAfterDraw(); refreshViews(); } break;
 		case 33 /* CLEAR_STATE */: resetState(); break;
 		case 37 /* CREATE_UAV */: createUav(p); break;
 		case 41 /* GENERATE_MIPS */: generateMips(u32[p]); break;
 		case 42 /* READBACK */: {		// the copy is recorded and submitted now (queue order is kept); only the mapping is awaited, without blocking this command loop
 			const flagAddr = u32[p + 15] + u32[p + 16] * 4294967296, rt0 = performance.now();
 			readbacksInFlight++;
-			const done = () => { readbacksInFlight--; readbacksDone++; readbackMs += performance.now() - rt0; if (flagAddr) { refreshViews(); Atomics.store(i32, w32(flagAddr), 0); Atomics.notify(i32, w32(flagAddr)); } };
+			let fin = false, tmo = 0;
+			const done = () => { if (fin) return; fin = true; clearTimeout(tmo); readbacksInFlight--; readbacksDone++; readbackMs += performance.now() - rt0; if (flagAddr) { refreshViews(); Atomics.store(i32, w32(flagAddr), 0); Atomics.notify(i32, w32(flagAddr)); } };
+			tmo = setTimeout(() => { stallSkips.readback = (stallSkips.readback || 0) + 1; logOnce('stallrb', 'stall: a read-back took over ' + STALL_WAIT + ' ms, the game goes on without it'); done(); }, STALL_WAIT);		// see STALL_WAIT
 			readback(p).catch((e) => logLine('readback failed: ' + (e && e.message || e))).finally(done);
 			break;
 		}
@@ -4626,7 +4673,7 @@ async function runCommands(tail, head) {
 		case 45 /* BEGIN_QUERY */: beginQuery(u32[p]); break;
 		case 46 /* END_QUERY */: endQuery(u32[p], u32[p + 1]); break;
 		case 43 /* COPY_COUNTER */: copyCounter(u32[p], u32[p + 1], u32[p + 2]); if (debugCounters && counterLogged < debugCounters) { counterLogged++; await logCounter(u32[p + 2]); refreshViews(); } break;
-		case 39 /* DISPATCH */: if (!isNode && !shaderSourcesReady()) { await ensureShaderSources(); refreshViews(); } doDispatch(u32[p], u32[p + 1], u32[p + 2]); if (debugCsProbe) { debugCsProbe = false; await probeUavs(); refreshViews(); } break;
+		case 39 /* DISPATCH */: if (!isNode && !shaderSourcesReady()) { setStage('shader sources'); await ensureShaderSources(); setStage('commands'); refreshViews(); } doDispatch(u32[p], u32[p + 1], u32[p + 2]); if (debugCsProbe) { debugCsProbe = false; await probeUavs(); refreshViews(); } break;
 		case 40 /* CLEAR_UAV */: clearUav(u32[p], u32[p + 1], [u32[p + 2], u32[p + 3], u32[p + 4], u32[p + 5]]); break;
 		case 34 /* COPY_REGION */: copyRegion(u32[p], u32[p + 1], u32[p + 2], u32[p + 3], u32[p + 4], u32[p + 5], u32[p + 6], u32[p + 7], u32[p + 8], u32[p + 9], u32[p + 10], u32[p + 11], u32[p + 12], u32[p + 13]); break;
 		case 35 /* COPY_RESOURCE */: copyResource(u32[p], u32[p + 1]); break;
@@ -4667,6 +4714,7 @@ async function loop() {
 			if (pendingEvents.length || pendingResolve.length) { flush('idle'); onSubmitted(); }		// nobody is producing: let waiting fences/queries finish
 			aheadStep();		// pipelines compiled ahead (while the game loads, the worker is mostly idle)
 			const w0 = performance.now();
+			setStage('idle: the game sent nothing');
 			// producers only notify while `sleeping` (header word 5) is set (wgpu_backend.cpp Publish): set it, then re-read head so a command published in between is not missed
 			Atomics.store(i32, hi + 5, 1);
 			if (Atomics.load(i32, hi) !== tail) { Atomics.store(i32, hi + 5, 0); continue; }
@@ -4683,6 +4731,7 @@ async function loop() {
 			continue;
 		}
 		const b0 = performance.now();
+		setStage('commands');
 		tail = await runCommands(tail, head);
 		if (executedLocal) { Atomics.add(i32, ringW + 3, executedLocal); commandsRun += executedLocal; executedLocal = 0; }
 		busyMs += performance.now() - b0;
@@ -4717,6 +4766,7 @@ async function start(msg) {
 		}
 	}
 	post({ ready: true });
+	startStallWatch();
 	loadRecipes().catch((e) => logLine('pipeline recipes not loaded: ' + (e && e.message)));
 	await loop();
 }

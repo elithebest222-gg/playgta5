@@ -367,6 +367,34 @@ function showDiag(m) {
 	clearTimeout(diagTimer);
 	diagTimer = setTimeout(() => el.classList.add('gone'), diagErrors ? 90000 : 20000);
 }
+// The freeze note: no frame for over 3 s once the world is up. The GPU worker says what it was waiting for (wgpu_worker.js stallState); the io worker's last report says
+// whether the game is waiting for a file. Written in the top right corner and kept until frames come back, so a screenshot shows where it stuck.
+let worldUp = false, freezeLast = 0, freezeGpu = null, lastIoRep = null, lastFrameT = 0, freezeShown = false;
+function freezeText(now) {
+	const g = freezeGpu && now - freezeLast < 2500 ? freezeGpu : null, io = lastIoRep;
+	const lines = ['FROZEN ' + Math.round((now - lastFrameT) / 1000) + ' s (screenshot this)'];
+	if (!g) lines.push('graphics worker: not answering (stuck in a loop)');
+	else {
+		lines.push('graphics worker: ' + g.stage + ' for ' + g.stageS + ' s, last command ' + g.lastOp + ', ' + g.ringBytes + ' bytes queued');
+		lines.push('waiting answers: read-backs ' + g.readbacks + ', occlusion ' + g.resolves + ', fences ' + g.fences + ', compiles ' + g.compiles + (g.skips ? ' · went on after: ' + g.skips : ''));
+	}
+	if (io && io.open) lines.push('game data: ' + io.open + ' reads open, oldest ' + io.oldestS + ' s: ' + io.oldestPath);
+	else if (io) lines.push('game data: no read waiting');
+	if (g && /^idle/.test(g.stage) && !(io && io.open)) lines.push('the game itself stopped sending frames');
+	return lines.join('\n');
+}
+function freezeNote(st) { freezeGpu = st; freezeLast = performance.now(); }
+setInterval(() => {
+	const el = document.getElementById('diag'), now = performance.now();
+	if (document.hidden) lastFrameT = 0;		// no frames in a hidden tab
+	if (!worldUp || !lastFrameT || now - lastFrameT < 3500) { if (freezeShown) { freezeShown = false; el.textContent = [diagInfo, diagErrors].filter(Boolean).join('\n'); if (!el.textContent) el.classList.add('gone'); } return; }
+	freezeShown = true;
+	const t = freezeText(now);
+	if (now - lastFrameT > 3500 && !freezeText.logged) { freezeText.logged = true; console.warn('[page] ' + t); }
+	el.textContent = t;
+	el.classList.remove('gone');
+	clearTimeout(diagTimer);
+}, 1000);
 // The NaN hunt's full report (?nanhunt=1: the device, the bad draw's inputs and its shaders): copied or saved by the player and sent with the bug report. Press Esc
 // first to free the mouse from the game.
 function showNanReport(report) {
@@ -421,6 +449,7 @@ function startProgress() {
 			dirty = true;
 			return;
 		}
+		if (m.gpuStall) { freezeNote(m.gpuStall); return; }
 		if (m.gpuInfo || m.gpuError) { showDiag(m); return; }
 		if (m.nanReport) { showNanReport(m.nanReport); return; }
 		if (m.saved !== undefined || m.userdataRestored !== undefined) { showSave(m); return; }
@@ -431,7 +460,7 @@ function startProgress() {
 		if (m.choice && !startMode) { waitingChoice = true; modesEl.classList.add('ask'); showModes(); }		// the engine waits for the choice: showModes asks for it in the label
 		if (m.commit) { startCommitted = true; pickingMap = false; if (m.mode) startMode = m.mode; showModes(); }		// the engine took the choice
 		if (m.compiling !== undefined && !waitingChoice) { label.textContent = lastLabel = 'Preparing shaders' + (m.compiling > 0 ? ' (' + m.compiling + ' left)' : ''); target = Math.max(target, 99); }		// the world is up; the GPU worker holds it until its pipelines are compiled
-		if (m.world) { ready = true; hud.textContent = 'click the game to capture the mouse (Esc releases it, Shift+P switches keyboard mode, = shows FPS)'; setTimeout(() => { hud.textContent = ''; }, 15000); }
+		if (m.world) { ready = true; worldUp = true; hud.textContent = 'click the game to capture the mouse (Esc releases it, Shift+P switches keyboard mode, = shows FPS)'; setTimeout(() => { hud.textContent = ''; }, 15000); }
 	};
 	// Between reports the bar creeps forward (at most 6 points past the last report) so a long stage does not look frozen.
 	const dataEl = document.getElementById('data');
@@ -569,7 +598,8 @@ function fpsDetail(d) {
 			benchShow('\n' + rows.map(fmt).join('\n') + '\n\n' + kept + '\nReload the page to use it. (Press \\ again to copy this table; = hides it.)');
 			return;
 		}
-		if (d.io) { lastIo = d.io; return; }
+		if (d.io) { lastIo = d.io; lastIoRep = d.io; return; }
+		if (d.fps !== undefined && gameStarted) lastFrameT = performance.now();		// the freeze note (freezeText)
 		if (d.overlay !== undefined && d.overlay !== on) fpsCh.postMessage({ overlay: on });
 		d.io = lastIo;
 		const now = performance.now();
