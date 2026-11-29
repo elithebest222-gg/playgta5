@@ -779,7 +779,9 @@ function startEngine(local) {
 	lowMemory = isLowMemory();
 	// The graphics preset (setup screen; ?quality=fast|balanced|full). The low-memory profile is Fast with its memory limits.
 	const preset = QUALITY[lowMemory ? 'fast' : quality];
-	const QUALITY_ARGS = lowMemory ? LOW_ARGS() : preset.args();
+	// ?lowargs=0: the preset without the engine's lowest-world switches (only shadows stay off): to tell whether one of them is what a mission gets stuck on
+	// ("Complications", the stairs: 8 streaming requests never issued)
+	const QUALITY_ARGS = q.get('lowargs') === '0' ? ['-shadowQuality=-1'] : lowMemory ? LOW_ARGS() : preset.args();
 	// Fewer engine threads on a CPU with 4 or fewer: the engine sizes its worker pools from the core count, and on a Chromebook those threads compete with the main
 	// thread and the GPU worker, which set the frame rate (in the low-memory profile, 2 cores = 54 threads instead of 80-116, ~20 MB each)
 	// On a 4-thread CPU (Intel N100) the engine gets 2 cores whatever the preset: its job threads then leave the other two to the GPU worker, the GPU process and the page.
