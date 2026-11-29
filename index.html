@@ -76,6 +76,14 @@
 	#setup li.bad { color: #ffb3b3; }
 	#setup li.warn { color: #f5d79a; }
 	#setup li .why { display: block; color: #8a939c; font-size: 13px; }
+	#save-check { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, .6); display: flex; align-items: center; justify-content: center; padding: 16px; }
+	#save-check[hidden] { display: none; }
+	#save-check .box { background: #161a1f; border: 1px solid #3a424c; border-radius: 12px; padding: 20px 22px; max-width: 520px; width: 100%; color: #e6e9ec; font: 14px/1.45 system-ui, sans-serif; }
+	#save-check h3 { margin: 0 0 10px; font-size: 18px; }
+	#save-check ul { margin: 0 0 12px; padding-left: 0; list-style: none; }
+	#save-check li { margin: 6px 0; }
+	#save-check .ok { color: #7cc576; } #save-check .bad { color: #f07a6a; } #save-check .note { color: #8a939c; font-size: 13px; }
+	#save-check button { font: inherit; font-weight: 600; border-radius: 8px; padding: 9px 18px; cursor: pointer; border: 1px solid #7cc576; background: #7cc576; color: #0b1a0a; }
 	#setup .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
 	#setup button { font: inherit; font-weight: 600; border-radius: 8px; padding: 10px 18px; cursor: pointer; border: 1px solid #3a424c; background: #1d2228; color: #e6e9ec; }
 	#setup button:hover:not(:disabled) { border-color: #5a6470; }
@@ -132,6 +140,7 @@
 </div>
 <input type="file" id="folder-input" webkitdirectory multiple hidden>
 <input type="file" id="save-input" multiple hidden>
+<div id="save-check" hidden role="dialog" aria-modal="true" aria-labelledby="save-check-title"><div class="box"><h3 id="save-check-title"></h3><ul id="save-check-list"></ul><p class="note" id="save-check-note"></p><button id="save-check-ok">OK</button></div></div>
 <input type="file" id="zip-input" accept=".zip,application/zip,application/x-zip-compressed" hidden>
 <script type="module">
 // Page of the browser build. The engine runs in a dedicated worker (loader.js: its "main thread", where the static constructors and
@@ -453,7 +462,55 @@ async function backupSaves() {
 // The game's own save files from a PC copy of GTA V (Documents\Rockstar Games\GTA V\Profiles\<id>\SGTA50000 ... SGTA50015, and the game's .bak copies of them): put into
 // the save folder of this browser's profile. The engine names that folder itself, so it is taken from a save already here; with none, the player saves once in the game
 // first. A file named SGTA5000N(.bak) goes to slot N (a .bak only when the same pick has no file without .bak for that slot); any other name goes to the first free slot.
+// What can be checked before a save goes in: GTA V's PC save files start with a 4-byte version (1) and the save's name in UTF-16 (the last mission, the completion and the
+// date, as the game's Load Game list shows them), then the encrypted game state. The version of the game that wrote it is not in the readable part: the date gives the era.
+function checkGameSave(name, d) {
+	const r = { name, ok: false, why: '', title: '', era: '' };
+	if (d.length < 64 * 1024 || d.length > 4 * 1048576) { r.why = 'its size (' + Math.round(d.length / 1024) + ' KB) is not that of a GTA V save (about 480 KB)'; return r; }
+	if (!(d[0] === 0 && d[1] === 0 && d[2] === 0 && d[3] === 1)) { r.why = 'it does not start like a GTA V PC save (a console save, or another file)'; return r; }
+	let t = '';
+	for (let i = 4; i + 1 < Math.min(d.length, 4 + 512); i += 2) { const c = d[i] | (d[i + 1] << 8); if (!c) break; t += String.fromCharCode(c); }
+	if (!t || /[\u0000-\u001f]/.test(t)) { r.why = 'its save name cannot be read: the file looks damaged'; return r; }
+	r.ok = true; r.title = t;
+	const m = /(\d{2})\/(\d{2})\/(\d{2})\s/.exec(t + ' ');
+	if (m) {
+		const y = 2000 + +m[3], when = new Date(y, +m[1] - 1, +m[2]);
+		r.era = when < new Date(2015, 3, 14) ? 'a date before GTA V came out on PC (the clock of that computer was off)' :
+			when < new Date(2015, 6, 1) ? 'the first PC version (spring 2015): the closest to this site\'s older build' :
+			when < new Date(2017, 0, 1) ? 'a PC version from ' + y + ' (an update after the first release)' : 'a PC version from ' + y + ' (much newer than this site\'s build)';
+	}
+	return r;
+}
+function showSaveCheck(title, rows, note) {
+	const box = document.getElementById('save-check'), list = document.getElementById('save-check-list');
+	document.getElementById('save-check-title').textContent = title;
+	list.replaceChildren(...rows.map((x) => { const li = document.createElement('li'); li.className = x[0]; li.textContent = (x[0] === 'ok' ? '\u2713 ' : x[0] === 'bad' ? '\u2717 ' : '') + x[1]; return li; }));
+	document.getElementById('save-check-note').textContent = note || '';
+	box.hidden = false;
+	const ok = document.getElementById('save-check-ok');
+	ok.onclick = () => { box.hidden = true; };
+	ok.focus();
+}
 async function importGameSaves(list) {
+	// checked first: a file that is not a GTA V PC save is not put in (the popup says why)
+	const checks = [];
+	for (const f of list) checks.push(Object.assign(checkGameSave(f.name, new Uint8Array(await f.arrayBuffer())), { file: f }));
+	const rows = [];
+	for (const c of checks) {
+		if (!c.ok) { rows.push(['bad', c.name + ': not loaded, ' + c.why]); continue; }
+		rows.push(['ok', c.name + ': a GTA V PC save, "' + c.title + '"']);
+		if (c.era) rows.push(['', '    made with ' + c.era]);
+	}
+	const good = checks.filter((c) => c.ok).map((c) => c.file);
+	if (!good.length) { showSaveCheck('This is not a save this game can use', rows, 'Nothing was changed.'); return []; }
+	let done;
+	try { done = await importGameSavesChecked(good); }
+	catch (e) { rows.push(['bad', 'Not loaded: ' + (e && e.message || e)]); showSaveCheck('The save could not go in yet', rows, 'Nothing was changed.'); return []; }
+	rows.push(['ok', 'Put in: ' + done.join(', ')]);
+	showSaveCheck('Save checked and loaded', rows, 'The file is a real GTA V save and is in place. Whether this site\'s older build can open it shows only in the game: start it and open Pause > Game > Load Game. If the save is listed and loads, it works. If it is not listed, or loading it fails or freezes, this build cannot read saves from that version of GTA V.');
+	return done;
+}
+async function importGameSavesChecked(list) {
 	const db = await saveDb();
 	try {
 		const st = db.transaction('files', 'readonly').objectStore('files');
@@ -517,7 +574,7 @@ async function restoreSaves(file) {
 		if (gameStarted) { toast('Reload the page, then load the backup before you start the game'); return; }
 		const hint = document.getElementById('save-hint');
 		if (all.length > 1 || !/\.json$/i.test(f.name)) {		// the game's own save files (SGTA5000N, .bak)
-			importGameSaves(all).then((done) => { toast('Save loaded: start the game and pick it in Load Game'); hint.textContent = 'Loaded: ' + done.join(', ') + '. Start the game and pick it from the pause menu (Game > Load Game). A save from a much newer version of GTA V may not load in this one.'; },
+			importGameSaves(all).then((done) => { if (!done.length) return; hint.textContent = 'Loaded: ' + done.join(', ') + '. Start the game and pick it from the pause menu (Game > Load Game). A save from a much newer version of GTA V may not load in this one.'; },
 				(e) => toast('Could not load it: ' + (e && e.message || e)));
 			return;
 		}
