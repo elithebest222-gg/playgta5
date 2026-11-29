@@ -113,6 +113,9 @@
 		<div class="row"><select id="fpscap" aria-label="Frame rate"><option value="20">Steady 20 FPS</option><option value="25">Steady 25 FPS</option><option value="30">Steady 30 FPS</option><option value="0">No cap (as fast as it goes)</option></select></div>
 		<p class="hint">A steady frame rate: frames come at an even pace instead of jumping between fast and slow. Pick the highest one that stays steady while you drive.</p>
 		<div class="row"><select id="sens" aria-label="Mouse sensitivity"><option value="1">Mouse sensitivity 1x</option><option value="1.5">Mouse sensitivity 1.5x</option><option value="2">Mouse sensitivity 2x</option><option value="3">Mouse sensitivity 3x</option></select></div>
+		<h2>Your saves</h2>
+		<div class="row"><button id="save-backup">Back up saves</button><button id="save-restore">Load a backup</button></div>
+		<p class="hint" id="save-hint">Your progress is kept in this browser. A school Chromebook can erase it when you sign out: back it up to a file (Downloads or Google Drive) after you play, and load it here before you start. In the game, F8 downloads a backup.</p>
 		<h2>Your game files</h2>
 		<div class="row">
 			<button id="resume" class="primary" hidden></button>
@@ -128,6 +131,7 @@
 	</div>
 </div>
 <input type="file" id="folder-input" webkitdirectory multiple hidden>
+<input type="file" id="save-input" accept=".json,application/json" hidden>
 <input type="file" id="zip-input" accept=".zip,application/zip,application/x-zip-compressed" hidden>
 <script type="module">
 // Page of the browser build. The engine runs in a dedicated worker (loader.js: its "main thread", where the static constructors and
@@ -419,6 +423,66 @@ function showNanReport(report) {
 	clearTimeout(diagTimer);
 	box.style.top = Math.round(el.getBoundingClientRect().bottom + 6) + 'px';		// below the corner text, however many lines it has
 }
+// ---- save backups: the game's files under /userdata (savegames, settings) as kept in IndexedDB "gta5-userdata" by io_worker.js, written to a .json file the player keeps
+// (a managed school Chromebook can wipe a site's data at sign-out) and read back into IndexedDB before the game starts (loader.js puts them into /userdata then).
+const saveDb = () => new Promise((res, rej) => { const r = indexedDB.open('gta5-userdata', 1); r.onupgradeneeded = () => r.result.createObjectStore('files'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const idbReq = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const toB64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 32768) s += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); return btoa(s); };
+const fromB64 = (b) => { const s = atob(b), u8 = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i); return u8; };
+async function backupSaves() {
+	const db = await saveDb();
+	try {
+		const st = db.transaction('files', 'readonly').objectStore('files');
+		const [keys, vals] = await Promise.all([idbReq(st.getAllKeys()), idbReq(st.getAll())]);
+		const files = {};
+		let n = 0, saves = 0;
+		keys.forEach((k, i) => {
+			const v = vals[i];
+			if (typeof k !== 'string' || !k.startsWith('/userdata/') || !v || !v.data) return;
+			files[k] = { mtime: v.mtime || 0, data: toB64(v.data instanceof Uint8Array ? v.data : new Uint8Array(v.data)) };
+			n++; if (v.data.length >= 65536) saves++;
+		});
+		if (!n) { toast('No saves in this browser yet: the game saves after a mission, or at a safehouse bed'); return; }
+		const blob = new Blob([JSON.stringify({ kind: 'gta5-browser-saves', version: 1, made: new Date().toISOString(), files })], { type: 'application/json' });
+		const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'gta5-saves-' + new Date().toISOString().slice(0, 10) + '.json' });
+		document.body.appendChild(a); a.click(); a.remove();
+		setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+		toast('Backup downloaded: ' + saves + ' save' + (saves === 1 ? '' : 's') + ' and ' + (n - saves) + ' settings file' + (n - saves === 1 ? '' : 's'));
+	} finally { db.close(); }
+}
+async function restoreSaves(file) {
+	let j;
+	try { j = JSON.parse(await file.text()); } catch (e) { throw new Error('that file is not a save backup'); }
+	if (!j || j.kind !== 'gta5-browser-saves' || !j.files) throw new Error('that file is not a save backup');
+	const entries = Object.entries(j.files).filter(([k, v]) => typeof k === 'string' && k.startsWith('/userdata/') && !k.includes('..') && v && typeof v.data === 'string');
+	if (!entries.length) throw new Error('the backup is empty');
+	const db = await saveDb();
+	try {
+		await new Promise((res, rej) => {
+			const t = db.transaction('files', 'readwrite'), st = t.objectStore('files');
+			for (const [k, v] of entries) st.put({ data: fromB64(v.data), mtime: +v.mtime || Date.now() }, k);
+			t.oncomplete = res; t.onerror = t.onabort = () => rej(t.error);
+		});
+	} finally { db.close(); }
+	return entries.length;
+}
+{
+	const input = document.getElementById('save-input');
+	document.getElementById('save-backup').onclick = () => backupSaves().catch((e) => toast('Backup failed: ' + (e && e.message || e)));
+	document.getElementById('save-restore').onclick = () => { input.value = ''; input.click(); };
+	input.onchange = () => {
+		const f = input.files && input.files[0];
+		if (!f) return;
+		if (gameStarted) { toast('Reload the page, then load the backup before you start the game'); return; }
+		restoreSaves(f).then((n) => { toast('Backup loaded (' + n + ' files): start the game and load your save'); document.getElementById('save-hint').textContent = 'Backup loaded from ' + f.name + ' (' + n + ' files). Start the game: your progress is back.'; },
+			(e) => toast('Could not load it: ' + (e && e.message || e)));
+	};
+	addEventListener('keydown', (e) => {		// F8 in the game: a backup of the saves as they are now (the key does not reach the game)
+		if (e.code !== 'F8' || !gameStarted) return;
+		e.preventDefault(); e.stopImmediatePropagation();
+		backupSaves().catch((err) => toast('Backup failed: ' + (err && err.message || err)));
+	}, { capture: true });
+}
 let toastTimer = 0;
 function toast(text) {
 	const el = document.getElementById('toast');
@@ -431,7 +495,7 @@ function showSave(m) {
 	if (m.userdataRestored !== undefined) { if (m.userdataRestored > 0) toast('Your saved game data was loaded'); return; }
 	console.log('[page] ' + (m.deleted ? 'save data deleted: ' : 'save data stored: ') + m.saved + (m.bytes ? ' (' + m.bytes + ' bytes)' : '') + (m.error ? ' FAILED: ' + m.error : ''));
 	if (m.error) toast('The game could not be saved in this browser: ' + m.error);
-	else if (!m.deleted && m.bytes >= 65536) toast('Game saved');		// savegames (~0.5 MB); settings files are small
+	else if (!m.deleted && m.bytes >= 65536) toast('Game saved (F8 downloads a backup copy)');		// savegames (~0.5 MB); settings files are small
 }
 
 // ---- loading progress: the engine (prejs.js, loader.js) and the GPU worker publish {pct, label} on a BroadcastChannel ------------------
