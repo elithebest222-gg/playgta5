@@ -173,6 +173,7 @@ if (q.get('drivetest') === '1') window.__driveTest = { started: () => { gameStar
 		const memory = /memory|OOM|Aborted\(|RangeError|grow/i.test(m.text);
 		const dev = ' deviceMemory ' + (navigator.deviceMemory || '?') + ' GB, cores ' + navigator.hardwareConcurrency;
 		if (remoteLog && posted++ < 3) fetch('/log', { method: 'POST', body: '[page] CRASH (' + m.kind + ', ' + m.thread + ' thread, wasm heap ' + m.heap + ' MB,' + dev + ', ' + location.search + '): ' + m.text + '\n' + m.tail.join('\n') + '\n' }).catch(() => {});
+		try { gameCrash = m.thread + ' thread, ' + m.kind + ': ' + m.text.split('\n')[0].slice(0, 160); } catch (e) { /* the freeze note is not set up */ }
 		const el = document.getElementById('hud');
 		if (el) { el.textContent = 'The game stopped (' + m.kind + '): ' + m.text.split('\n')[0].slice(0, 200) + (memory ? ' - this looks like a lack of memory: close other tabs and reload.' : ' - reload the page.'); el.style.color = '#f96'; }
 	};
@@ -369,6 +370,7 @@ function showDiag(m) {
 }
 // The freeze note: no frame for over 3 s once the world is up. The GPU worker says what it was waiting for (wgpu_worker.js stallState); the io worker's last report says
 // whether the game is waiting for a file. Written in the top right corner and kept until frames come back, so a screenshot shows where it stuck.
+let gameTail = [], gameHang = null, gameCrash = '';
 let worldUp = false, freezeLast = 0, freezeGpu = null, lastIoRep = null, lastFrameT = 0, freezeShown = false;
 function freezeText(now) {
 	const g = freezeGpu && now - freezeLast < 2500 ? freezeGpu : null, io = lastIoRep;
@@ -381,6 +383,9 @@ function freezeText(now) {
 	if (io && io.open) lines.push('game data: ' + io.open + ' reads open, oldest ' + io.oldestS + ' s: ' + io.oldestPath);
 	else if (io) lines.push('game data: no read waiting');
 	if (g && /^idle/.test(g.stage) && !(io && io.open)) lines.push('the game itself stopped sending frames');
+	if (gameCrash) lines.push('a game thread stopped: ' + gameCrash);
+	if (gameHang) lines.push('game said (' + gameHang.thread + ', ' + Math.round((now - gameHang.t) / 1000) + ' s ago): ' + gameHang.text.slice(0, 160));
+	if (gameTail.length) lines.push('last game lines:', ...gameTail.map((l) => l.slice(0, 120)));
 	return lines.join('\n');
 }
 function freezeNote(st) { freezeGpu = st; freezeLast = performance.now(); }
@@ -443,7 +448,9 @@ function startProgress() {
 			samples.push([performance.now(), m.dl]);
 			return;
 		}
+		if (m.hang) { gameHang = { text: m.hang, thread: m.thread, t: performance.now() }; return; }		// the game's own stall reports and errors (game.js consoleLine): the freeze note
 		if (m.lines) {
+			for (const l of m.lines) { gameTail.push(l); if (gameTail.length > 4) gameTail.shift(); }
 			if (loadingGone || !m.lines.length) return;		// the log line above the progress bar is gone: no DOM work for it during play
 			lastLine = m.lines[m.lines.length - 1];
 			dirty = true;
