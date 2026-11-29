@@ -607,6 +607,45 @@ function shaderForDraw(sh) {
 	modThisFrame++; lastFastModFrame = presentCount;
 	return shaderProgram(sh);
 }
+// Shader loops that cannot run forever. The "Complications" freeze (the stairs of the house): the frame before it took 195 ms, 176 of them waiting for the GPU, and then
+// this worker stopped answering at all (Chrome holds it while its GPU process is stuck on the chip). A loop of a translated shader whose end depends on data (a count read
+// from constants or a texture that holds garbage at that moment) can keep the chip busy forever; D3D drivers end such a loop at an iteration limit (or the OS resets the
+// GPU); WebGPU here does not. Every loop of a vertex or pixel shader now ends after LOOP_LIMIT iterations (compute shaders: LOOP_LIMIT_CS), more than any of the game's
+// own loops needs. The counter only counts up, so the limit adds no new non-uniform control flow; derivative uniformity is relaxed all the same (diagnostic below) so a
+// shader that passed before cannot fail on it. ?loopguard=0 turns it off.
+const LOOP_GUARD = isNode ? process.env.WGPU_LOOP_GUARD !== '0' : new URLSearchParams(self.location.search).get('loopguard') !== '0';
+const LOOP_LIMIT = 4096, LOOP_LIMIT_CS = 1 << 20;
+let loopsGuarded = 0;
+const DRAW_VERTS_MAX = 1 << 26;		// vertices of one draw, instances included (see doDraw)
+function guardLoops(text, limit) {
+	const re = /\b(loop|for|while)\b/g;
+	let out = '', last = 0, m, n = 0;
+	while ((m = re.exec(text))) {
+		const kw = m[1];
+		let i = m.index + kw.length;
+		if (kw === 'for') {
+			const open = text.indexOf('(', i);
+			if (open < 0 || /\S/.test(text.slice(i, open))) continue;
+			const a = wgslArgs(text, open);
+			if (!a) continue;
+			i = a.end;
+		} else if (kw === 'while') {
+			const b = text.indexOf('{', i), semi = text.indexOf(';', i);
+			if (b < 0 || (semi >= 0 && semi < b)) continue;
+			i = b;
+		}
+		while (i < text.length && /\s/.test(text[i])) i++;
+		if (text[i] !== '{') continue;
+		const v = '_lg' + n++;
+		out += text.slice(last, m.index) + 'var ' + v + ' : u32 = 0u;\n' + text.slice(m.index, i + 1) + ' ' + v + '++; if (' + v + ' > ' + limit + 'u) { break; }';
+		last = i + 1;
+		re.lastIndex = i + 1;
+	}
+	if (!n) return text;
+	loopsGuarded += n;
+	out += text.slice(last);
+	return /derivative_uniformity/.test(out) ? out : 'diagnostic(off, derivative_uniformity);\n' + out;
+}
 function shaderProgram(sh) {
 	// lazily load + compile the WGSL of a shader object; returns { module, info, consts } or null
 	if (sh.program !== undefined) return sh.program;
@@ -618,7 +657,8 @@ function shaderProgram(sh) {
 	const source = isNode ? fs.readFileSync(shaderDir + '/' + sh.hash + '.wgsl', 'utf8') : (sh.fetched && sh.fetched.text);
 	if (!source) { logOnce('nosrc' + sh.hash, 'shader source of ' + sh.hash + ' was not fetched'); return null; }
 	const { text: packed, pack } = packUniforms(source);
-	let text = nanRules || nanFire ? packed.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, '') : packed;		// comments out first: a "max(" or "main_inner(" in one would mislead the rewrites
+	let text = nanRules || nanFire || LOOP_GUARD ? packed.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, '') : packed;		// comments out first: a "max(" or "main_inner(" in one would mislead the rewrites
+	if (LOOP_GUARD) text = guardLoops(text, sh.stage === 2 ? LOOP_LIMIT_CS : LOOP_LIMIT);		// see guardLoops
 	if (nanRules) text = d3dNanRules(text);		// see d3dNanRules (opt-in)
 	if (nanFire && sh.stage === 1) text = nanFirewall(text);
 	shaderModuleCount++;
@@ -3162,6 +3202,8 @@ function doDraw(p) {
 			if (r.instance) { if (dInst > n - iFirst) dInst = n - iFirst; } else if (!indexed && dCount > n - vFirst) dCount = n - vFirst;
 		}
 		if (indexed && dCount > ibMax) dCount = Math.max(0, ibMax);
+		// instances read from no buffer (SV_InstanceID only) have no buffer to clamp them to: a garbage count (billions) kept the chip busy for good; at most DRAW_VERTS_MAX vertices
+		if (dCount > 0 && dCount * dInst > DRAW_VERTS_MAX) dInst = Math.max(1, Math.floor(DRAW_VERTS_MAX / dCount));
 		if (dCount !== count || dInst !== inst) {
 			clampedDraws++;
 			logOnce('clamp' + pl.label, 'draw clamped to its buffers (' + pl.label + '): ' + (indexed ? 'indexed ' : '') + count + ' x ' + inst + ' -> ' + dCount + ' x ' + dInst);
