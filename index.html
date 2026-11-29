@@ -750,7 +750,11 @@ function startProgress() {
 			samples.push([performance.now(), m.dl]);
 			return;
 		}
-		if (m.hang) { gameHang = { text: m.hang, thread: m.thread, t: performance.now() }; return; }		// the game's own stall reports and errors (game.js consoleLine): the freeze note
+		if (m.hang) {		// a stall report (Hang Detect, POSSIBLE STALL) is kept for a minute over routine errors (an audio line every few seconds hid it)
+			const now = performance.now(), stall = /Hang Detect|POSSIBLE STALL/.test(m.hang);
+			if (stall || !gameHang || !gameHang.stall || now - gameHang.t > 60000) gameHang = { text: m.hang, thread: m.thread, t: now, stall };
+			return;
+		}		// the game's own stall reports and errors (game.js consoleLine): the freeze note
 		if (m.lines) {
 			for (const l of m.lines) { gameTail.push(l); if (gameTail.length > 4) gameTail.shift(); const d = /streaming dev (\d+):/.exec(l); if (d) streamDev[d[1]] = l; if (/\[wasm\] mem:/.test(l)) gameMem = l; }
 			if (loadingGone || !m.lines.length) return;		// the log line above the progress bar is gone: no DOM work for it during play
