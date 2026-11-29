@@ -486,6 +486,7 @@ function oldestRead(now) {
 	for (const [t0, p] of readsOpen.values()) if (t0 < t) { t = t0; path = p; }
 	const o = readsOpen.size ? { open: readsOpen.size, oldestS: Math.round((now - t) / 100) / 10, oldestPath: path } : { open: 0 };
 	o.rescued = rescued;		// requests found only by the timed rescan (see loop)
+	if (wanted.size) o.wanted = [...wanted].slice(-4).reverse().map(([p, w]) => ({ path: p, off: w.off, len: w.len, upcoming: w.upcoming, inZip: w.inZip, ago: Math.round((now - w.t) / 1000) }));
 	if (table) {		// slots the engine marked requested that are not taken yet (should be none for long)
 		views();
 		const bell = Math.floor(table / 4), n = Atomics.load(HEAP32, bell + 1);
@@ -763,9 +764,31 @@ function pumpHints() {
 		ensureBlocks(id, a, b, low).catch(() => {}).finally(() => { if (low) lowActive--; else hintActive--; pumpHints(); });
 	}
 }
+// The player's zip: the reads the game announces (queued, and objects requested but not issued yet: bit 30) are not prefetched, only remembered, the last few by file,
+// so that the freeze note can say which files the game was waiting for and whether the zip has them ("Complications": requests never issued, no read).
+const wanted = new Map();		// path -> { off, len, upcoming, inZip, t }
+function noteWanted(bell, ring, cap) {
+	const head = Atomics.load(HEAP32, bell + 4) >>> 0;
+	let tail = Atomics.load(HEAP32, bell + 5) >>> 0;
+	if (((head - tail) >>> 0) > cap) tail = (head - cap) >>> 0;
+	while (tail !== head) {
+		const e = bell + ring + 4 * (tail % cap);
+		const raw = Atomics.load(HEAP32, e + 3);
+		if (!raw) break;
+		const id = HEAP32[e], f = files[id], path = f ? f.path : 'file #' + id;
+		wanted.delete(path);
+		wanted.set(path, { off: (HEAP32[e + 1] >>> 0) + (HEAP32[e + 2] >>> 0) * 4294967296, len: raw & 0x3fffffff, upcoming: !!(raw & 0x40000000), inZip: !!localFiles[id], t: performance.now() });
+		if (wanted.size > 8) wanted.delete(wanted.keys().next().value);
+		Atomics.store(HEAP32, e + 3, 0);
+		tail = (tail + 1) >>> 0;
+	}
+	Atomics.store(HEAP32, bell + 5, tail);
+}
 function drainHints(bell) {
 	const ring = Atomics.load(HEAP32, bell + 2), cap = Atomics.load(HEAP32, bell + 3);
-	if (!ring || !cap || !sh || noHints) return;		// an engine without hints, no store to fetch into, or ?nohints=1
+	if (!ring || !cap || noHints) return;		// an engine without hints, or ?nohints=1
+	if (!sh && !localFiles) return;		// no store to fetch into
+	if (localFiles) { noteWanted(bell, ring, cap); return; }		// the player's zip: nothing to prefetch, but what the game announces is shown when it freezes
 	const head = Atomics.load(HEAP32, bell + 4) >>> 0;
 	let tail = Atomics.load(HEAP32, bell + 5) >>> 0;
 	if (((head - tail) >>> 0) > cap) tail = (head - cap) >>> 0;		// the engine lapped us: the oldest hints were overwritten
