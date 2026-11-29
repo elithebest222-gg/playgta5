@@ -123,8 +123,8 @@
 		<p class="hint">A steady frame rate: frames come at an even pace instead of jumping between fast and slow. Pick the highest one that stays steady while you drive.</p>
 		<div class="row"><select id="sens" aria-label="Mouse sensitivity"><option value="1">Mouse sensitivity 1x</option><option value="1.5">Mouse sensitivity 1.5x</option><option value="2">Mouse sensitivity 2x</option><option value="3">Mouse sensitivity 3x</option></select></div>
 		<h2>Your saves</h2>
-		<div class="row"><button id="save-backup">Back up saves</button><button id="save-restore">Load a backup</button><button id="save-undo" hidden>Undo save import</button><button id="save-manage">Manage saves</button></div>
-		<p class="hint" id="save-hint">Your progress is kept in this browser. A school Chromebook can erase it when you sign out: back it up to a file (Downloads or Google Drive) after you play, and load it here before you start. In the game, F8 downloads a backup. Saves from GTA V on a PC (SGTA50000 and its .bak) can be loaded here too.</p>
+		<div class="row"><button id="save-backup">Back up saves</button><button id="save-restore">Load a backup</button><button id="save-undo" hidden>Undo save import</button><button id="save-manage">Manage saves</button><button id="save-auto">Auto-backup…</button></div>
+		<p class="hint" id="save-hint">Your progress is kept in this browser. A school Chromebook can erase it when you sign out: back it up to a file (Downloads or Google Drive) after you play, and load it here before you start. In the game, F8 downloads a backup. Auto-backup keeps one file up to date by itself every time the game saves. Saves from GTA V on a PC (SGTA50000 and its .bak) can be loaded here too.</p>
 		<h2>Your game files</h2>
 		<div class="row">
 			<button id="resume" class="primary" hidden></button>
@@ -441,6 +441,51 @@ const saveDb = () => new Promise((res, rej) => { const r = indexedDB.open('gta5-
 const idbReq = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 const toB64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 32768) s += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); return btoa(s); };
 const fromB64 = (b) => { const s = atob(b), u8 = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i); return u8; };
+async function backupBlob() {		// { blob, n, saves } of every /userdata file, or null when there is none
+	const db = await saveDb();
+	try {
+		const st = db.transaction('files', 'readonly').objectStore('files');
+		const [keys, vals] = await Promise.all([idbReq(st.getAllKeys()), idbReq(st.getAll())]);
+		const files = {};
+		let n = 0, saves = 0;
+		keys.forEach((k, i) => {
+			const v = vals[i];
+			if (typeof k !== 'string' || !k.startsWith('/userdata/') || !v || !v.data) return;
+			files[k] = { mtime: v.mtime || 0, data: toB64(v.data instanceof Uint8Array ? v.data : new Uint8Array(v.data)) };
+			n++; if (v.data.length >= 65536) saves++;
+		});
+		if (!n) return null;
+		return { blob: new Blob([JSON.stringify({ kind: 'gta5-browser-saves', version: 1, made: new Date().toISOString(), files })], { type: 'application/json' }), n, saves };
+	} finally { db.close(); }
+}
+// Auto-backup: a file the player picks once (Google Drive on a Chromebook, so a wipe at sign-out cannot touch it), rewritten with every save whenever the game saves. The
+// file's handle is kept in IndexedDB ('page:autobackup', a key the game never sees). Chrome may ask again on a later visit before the page can write: the next click asks.
+let abHandle = null, abPending = false;
+async function abWrite(fromClick) {
+	if (!abHandle) return false;
+	let perm = await abHandle.queryPermission({ mode: 'readwrite' });
+	if (perm !== 'granted' && fromClick) perm = await abHandle.requestPermission({ mode: 'readwrite' });
+	if (perm !== 'granted') { abPending = true; return false; }
+	const b = await backupBlob();
+	if (!b) return false;
+	const w = await abHandle.createWritable();
+	await w.write(b.blob); await w.close();
+	abPending = false;
+	return true;
+}
+function abButton() {
+	const el = document.getElementById('save-auto');
+	el.textContent = abHandle ? 'Auto-backup: on (' + abHandle.name + ')' : 'Auto-backup…';
+}
+async function abChoose() {
+	if (typeof showSaveFilePicker !== 'function') { toast('This browser cannot keep writing a file: use Back up saves (or F8) instead'); return; }
+	const h = await showSaveFilePicker({ suggestedName: 'gta5-saves-auto.json', types: [{ description: 'GTA V browser saves', accept: { 'application/json': ['.json'] } }] });
+	abHandle = h;
+	try { const db = await saveDb(); await new Promise((res, rej) => { const t = db.transaction('files', 'readwrite'); t.objectStore('files').put(h, 'page:autobackup'); t.oncomplete = res; t.onerror = t.onabort = () => rej(t.error); }); db.close(); } catch (e) { /* kept for this visit only */ }
+	abButton();
+	const wrote = await abWrite(true);
+	toast(wrote ? 'Auto-backup on: ' + h.name + ' is rewritten every time the game saves' : 'Auto-backup on: ' + h.name + ' is written at the next save');
+}
 async function backupSaves() {
 	const db = await saveDb();
 	try {
@@ -641,6 +686,15 @@ async function restoreSaves(file) {
 			(e) => toast('Could not undo: ' + (e && e.message || e)));
 	};
 	updateUndoButton();
+	document.getElementById('save-auto').onclick = () => abChoose().catch((e) => { if (e && e.name !== 'AbortError') toast('Auto-backup not set: ' + (e && e.message || e)); });
+	saveDb().then((db) => idbReq(db.transaction('files', 'readonly').objectStore('files').get('page:autobackup')).then((h) => { db.close(); if (h && typeof h.queryPermission === 'function') { abHandle = h; abButton(); } }), () => {});
+	// every save the io worker stores (io_worker.js userdataWrite posts {saved, bytes}): the auto-backup file rewritten (savegames only, not the small settings files)
+	new BroadcastChannel('game-progress').addEventListener('message', (ev) => {
+		const m = ev.data;
+		if (!m || m.saved === undefined || m.error || m.deleted || !(m.bytes >= 65536) || !abHandle) return;
+		abWrite(false).then((ok) => { if (ok) toast('Game saved and backed up to ' + abHandle.name); else if (abPending) toast('Game saved: click the game once to let the auto-backup write ' + abHandle.name); }, (e) => toast('Auto-backup failed: ' + (e && e.message || e)));
+	});
+	addEventListener('pointerdown', () => { if (abPending && abHandle) abWrite(true).then((ok) => { if (ok) toast('Backed up to ' + abHandle.name); }, () => {}); }, { capture: true });
 	document.getElementById('save-manage').onclick = () => showSaveManager().catch((e) => toast('Could not list the saves: ' + (e && e.message || e)));
 	input.onchange = () => {
 		const all = [...(input.files || [])];
