@@ -28,9 +28,9 @@ jobs:
 
       - name: Sync files to games/roblox
         run: |
-          mkdir -p target/games/roblox
-          # Mirror source into target/games/roblox, deleting removed files, excluding .git and .github
-          rsync -av --delete --exclude='.git' --exclude='.github' source/ target/games/roblox/
+          mkdir -p target/games/gta5
+          # Mirror source into target/games/gta5, deleting removed files, excluding .git and .github
+          rsync -av --delete --exclude='.git' --exclude='.github' source/ target/games/gta5/
 
           cd target
           git config user.name "github-actions[bot]"
