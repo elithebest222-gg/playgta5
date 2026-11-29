@@ -387,7 +387,7 @@ function showDiag(m) {
 }
 // The freeze note: no frame for over 3 s once the world is up. The GPU worker says what it was waiting for (wgpu_worker.js stallState); the io worker's last report says
 // whether the game is waiting for a file. Written in the top right corner and kept until frames come back, so a screenshot shows where it stuck.
-let gameTail = [], gameHang = null, gameCrash = '', streamDev = {};
+let gameTail = [], gameHang = null, gameCrash = '', streamDev = {}, gameMem = '';
 let worldUp = false, freezeLast = 0, freezeGpu = null, lastIoRep = null, lastFrameT = 0, freezeShown = false;
 function freezeText(now) {
 	const g = freezeGpu && now - freezeLast < 2500 ? freezeGpu : null, io = lastIoRep;
@@ -400,6 +400,7 @@ function freezeText(now) {
 	if (io && io.open) lines.push('game data: ' + io.open + ' reads open, oldest ' + io.oldestS + ' s: ' + io.oldestPath);
 	else if (io) lines.push('game data: no read waiting');
 	if (io && io.slots !== undefined) lines.push('read slots ' + io.slots + ', requested and not taken ' + io.untaken + ', found late ' + io.rescued);
+	if (gameMem) { const rv = /resource virtual (\d+)\/(\d+) MB/.exec(gameMem); lines.push('game memory: ' + (rv ? 'resource ' + rv[1] + ' of ' + rv[2] + ' MB' + (+rv[1] > +rv[2] * 0.95 ? ' (FULL)' : '') : gameMem.replace(/^.*?mem:\s*/, '').slice(0, 110))); }
 	for (const k of Object.keys(streamDev)) lines.push(streamDev[k].replace(/^.*?streaming dev/, 'streaming dev').slice(0, 120));
 	if (g && /^idle/.test(g.stage) && !(io && io.open)) lines.push('the game itself stopped sending frames');
 	if (gameCrash) lines.push('a game thread stopped: ' + gameCrash);
@@ -696,7 +697,7 @@ function startProgress() {
 		}
 		if (m.hang) { gameHang = { text: m.hang, thread: m.thread, t: performance.now() }; return; }		// the game's own stall reports and errors (game.js consoleLine): the freeze note
 		if (m.lines) {
-			for (const l of m.lines) { gameTail.push(l); if (gameTail.length > 4) gameTail.shift(); const d = /streaming dev (\d+):/.exec(l); if (d) streamDev[d[1]] = l; }
+			for (const l of m.lines) { gameTail.push(l); if (gameTail.length > 4) gameTail.shift(); const d = /streaming dev (\d+):/.exec(l); if (d) streamDev[d[1]] = l; if (/\[wasm\] mem:/.test(l)) gameMem = l; }
 			if (loadingGone || !m.lines.length) return;		// the log line above the progress bar is gone: no DOM work for it during play
 			lastLine = m.lines[m.lines.length - 1];
 			dirty = true;
