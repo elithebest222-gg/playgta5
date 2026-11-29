@@ -115,7 +115,7 @@
 		<div class="row"><select id="sens" aria-label="Mouse sensitivity"><option value="1">Mouse sensitivity 1x</option><option value="1.5">Mouse sensitivity 1.5x</option><option value="2">Mouse sensitivity 2x</option><option value="3">Mouse sensitivity 3x</option></select></div>
 		<h2>Your saves</h2>
 		<div class="row"><button id="save-backup">Back up saves</button><button id="save-restore">Load a backup</button></div>
-		<p class="hint" id="save-hint">Your progress is kept in this browser. A school Chromebook can erase it when you sign out: back it up to a file (Downloads or Google Drive) after you play, and load it here before you start. In the game, F8 downloads a backup.</p>
+		<p class="hint" id="save-hint">Your progress is kept in this browser. A school Chromebook can erase it when you sign out: back it up to a file (Downloads or Google Drive) after you play, and load it here before you start. In the game, F8 downloads a backup. Saves from GTA V on a PC (SGTA50000 and its .bak) can be loaded here too.</p>
 		<h2>Your game files</h2>
 		<div class="row">
 			<button id="resume" class="primary" hidden></button>
@@ -131,7 +131,7 @@
 	</div>
 </div>
 <input type="file" id="folder-input" webkitdirectory multiple hidden>
-<input type="file" id="save-input" accept=".json,application/json" hidden>
+<input type="file" id="save-input" multiple hidden>
 <input type="file" id="zip-input" accept=".zip,application/zip,application/x-zip-compressed" hidden>
 <script type="module">
 // Page of the browser build. The engine runs in a dedicated worker (loader.js: its "main thread", where the static constructors and
@@ -450,6 +450,46 @@ async function backupSaves() {
 		toast('Backup downloaded: ' + saves + ' save' + (saves === 1 ? '' : 's') + ' and ' + (n - saves) + ' settings file' + (n - saves === 1 ? '' : 's'));
 	} finally { db.close(); }
 }
+// The game's own save files from a PC copy of GTA V (Documents\Rockstar Games\GTA V\Profiles\<id>\SGTA50000 ... SGTA50015, and the game's .bak copies of them): put into
+// the save folder of this browser's profile. The engine names that folder itself, so it is taken from a save already here; with none, the player saves once in the game
+// first. A file named SGTA5000N(.bak) goes to slot N (a .bak only when the same pick has no file without .bak for that slot); any other name goes to the first free slot.
+async function importGameSaves(list) {
+	const db = await saveDb();
+	try {
+		const st = db.transaction('files', 'readonly').objectStore('files');
+		const keys = (await idbReq(st.getAllKeys())).filter((k) => typeof k === 'string');
+		const prof = keys.map((k) => /^(\/userdata\/.*\/Profiles\/[^/]+\/)/.exec(k)).find(Boolean);
+		if (!prof) throw new Error('save once in the game first (finish a mission or sleep in a safehouse bed), reload, then load your save files: the game has to make its save folder before they can go in');
+		const dir = prof[1];
+		const used = new Set(keys.filter((k) => k.startsWith(dir)).map((k) => k.slice(dir.length)));
+		const named = new Map(), others = [];
+		for (const f of list) {
+			const m = /^(SGTA5\d{4})(\.bak)?$/i.exec(f.name);
+			if (m) { const slot = m[1].toUpperCase(); if (!named.has(slot) || named.get(slot).bak) named.set(slot, { f, bak: !!m[2] }); }
+			else others.push(f);
+		}
+		const plan = [...named].map(([slot, x]) => [slot, x.f]);
+		for (const f of others) {
+			let n = 0;
+			while (n < 16 && (used.has('SGTA5' + String(n).padStart(4, '0')) || named.has('SGTA5' + String(n).padStart(4, '0')))) n++;
+			if (n >= 16) throw new Error('all 16 save slots are taken: name the file SGTA50000 ... SGTA50015 to pick the one it replaces');
+			const slot = 'SGTA5' + String(n).padStart(4, '0');
+			named.set(slot, { f }); plan.push([slot, f]);
+		}
+		const recs = [];
+		for (const [slot, f] of plan) {
+			const data = new Uint8Array(await f.arrayBuffer());
+			if (data.length < 1024 || data.length > 16 * 1048576) throw new Error(f.name + ' does not look like a GTA V save (' + data.length + ' bytes)');
+			recs.push([dir + slot, { data, mtime: f.lastModified || Date.now() }, f.name]);
+		}
+		await new Promise((res, rej) => {
+			const t = db.transaction('files', 'readwrite'), w = t.objectStore('files');
+			for (const [k, v] of recs) w.put(v, k);
+			t.oncomplete = res; t.onerror = t.onabort = () => rej(t.error);
+		});
+		return recs.map(([k, , name]) => name + ' -> ' + k.slice(dir.length));
+	} finally { db.close(); }
+}
 async function restoreSaves(file) {
 	let j;
 	try { j = JSON.parse(await file.text()); } catch (e) { throw new Error('that file is not a save backup'); }
@@ -471,9 +511,16 @@ async function restoreSaves(file) {
 	document.getElementById('save-backup').onclick = () => backupSaves().catch((e) => toast('Backup failed: ' + (e && e.message || e)));
 	document.getElementById('save-restore').onclick = () => { input.value = ''; input.click(); };
 	input.onchange = () => {
-		const f = input.files && input.files[0];
+		const all = [...(input.files || [])];
+		const f = all[0];
 		if (!f) return;
 		if (gameStarted) { toast('Reload the page, then load the backup before you start the game'); return; }
+		const hint = document.getElementById('save-hint');
+		if (all.length > 1 || !/\.json$/i.test(f.name)) {		// the game's own save files (SGTA5000N, .bak)
+			importGameSaves(all).then((done) => { toast('Save loaded: start the game and pick it in Load Game'); hint.textContent = 'Loaded: ' + done.join(', ') + '. Start the game and pick it from the pause menu (Game > Load Game). A save from a much newer version of GTA V may not load in this one.'; },
+				(e) => toast('Could not load it: ' + (e && e.message || e)));
+			return;
+		}
 		restoreSaves(f).then((n) => { toast('Backup loaded (' + n + ' files): start the game and load your save'); document.getElementById('save-hint').textContent = 'Backup loaded from ' + f.name + ' (' + n + ' files). Start the game: your progress is back.'; },
 			(e) => toast('Could not load it: ' + (e && e.message || e)));
 	};
