@@ -4512,6 +4512,20 @@ if (yieldChannel.port1.unref) { yieldChannel.port1.unref(); yieldChannel.port2.u
 function yieldTask() { return new Promise((res) => { yieldResolve = res; yieldChannel.port2.postMessage(0); }); }
 let sinceYield = 0, executedLocal = 0, lastYieldT = 0;
 
+// A command that threw: logged, told to the page like a graphics error (the top right), and skipped; anything left open by it (a pass) is ended so the next commands
+// start clean. Counted per opcode and message so a repeating one does not flood the log.
+const cmdErrors = new Map();
+function commandFailed(op, err) {
+	const msg = 'command ' + op + ' failed: ' + (err && (err.stack || err.message) || err);
+	const key = op + ':' + String(err && err.message || err).slice(0, 120);
+	const n = (cmdErrors.get(key) || 0) + 1;
+	cmdErrors.set(key, n);
+	if (n === 1) {
+		logLine(msg.slice(0, 800));
+		if (!isNode && cmdErrors.size <= 5) (gpuErrorChannel || (gpuErrorChannel = new BroadcastChannel('game-progress'))).postMessage({ gpuError: msg.split('\n').slice(0, 2).join(' ').slice(0, 300), kinds: cmdErrors.size, total: n });
+	}
+	try { endPass(); } catch (e) { pass = null; passKey = ''; }
+}
 async function runCommands(tail, head) {
 	// executes [tail, head) (byte offsets relative to ringBase); returns the new tail
 	while (tail !== head) {
@@ -4524,6 +4538,7 @@ async function runCommands(tail, head) {
 			else if (op === 13 /* UPLOAD_TEXTURE */ && pendingHas(u32[p])) flushPendingClears();
 			else if (op === 4 /* DESTROY_OBJECT */) dropPendingClears(u32[p]);
 		}
+		try {		// one command that throws must not stop the loop: it used to end every later frame (the picture froze, the game's sound went on: "Complications", the stairs)
 		switch (op) {		// numeric labels (OP.* in comments): V8 compiles constant Smi cases to a jump table; `case OP.X` was a chain of property loads and compares per command
 		case 0 /* NOP */: case 2 /* INIT */: break;
 		case 3 /* CREATE_TEXTURE */: createTexture(u32[p], u32[p + 1], u32[p + 2], u32[p + 3], u32[p + 4], u32[p + 5], u32[p + 6], u32[p + 7], u32[p + 8], u32[p + 9]); break;
@@ -4618,6 +4633,7 @@ async function runCommands(tail, head) {
 		case 36 /* RESOLVE */: resolve(u32[p], u32[p + 1], u32[p + 2], u32[p + 3]); break;
 		default: logLine('unknown opcode ' + op); break;
 		}
+		} catch (err) { commandFailed(op, err); }
 		executedLocal++;		// published in batches (statistics only): an atomic add per command was measurable at ~25,000 commands per frame
 		tail += n * 4 + 8;
 		if (++sinceYield >= 512) {
