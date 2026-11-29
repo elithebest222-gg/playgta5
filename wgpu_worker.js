@@ -3830,7 +3830,7 @@ function rbMapRefreshes() {		// after a submit: the cache copies it carried
 		}, () => { const c = rbCache.get(x.key); if (c) c.refreshing = false; });
 	}
 }
-async function readback(p) {
+async function readback(p, tok) {		// tok.dead: the game went on without it (STALL_WAIT): its memory is not written any more
 	// GPU resource -> the CPU storage of a D3D staging resource, written straight into the shared wasm memory
 	const src = objs.get(u32[p]);
 	const sub = u32[p + 1], hasBox = u32[p + 2];
@@ -3885,7 +3885,7 @@ async function readback(p) {
 	const bytes = pack(new Uint8Array(rb.getMappedRange()));
 	rb.unmap(); releaseBuffer(rb, rbSize, MU);
 	const e = isBuf ? { frame: presentCount, bytes } : { frame: presentCount, bytes, rows, rowBytes, d };
-	rbServe(e, addr, rowPitch, slicePitch);
+	if (!(tok && tok.dead)) rbServe(e, addr, rowPitch, slicePitch);		// a late answer only goes to the cache: the game may use that memory for something else by now
 	if (key && bytes.length <= (4 << 20)) { rbCache.set(key, e); if (rbCache.size > 64) rbCache.delete(rbCache.keys().next().value); }		// at most 4 MB each, 64 entries
 }
 
@@ -4706,8 +4706,9 @@ async function runCommands(tail, head) {
 			readbacksInFlight++;
 			let fin = false, tmo = 0;
 			const done = () => { if (fin) return; fin = true; clearTimeout(tmo); readbacksInFlight--; readbacksDone++; readbackMs += performance.now() - rt0; if (flagAddr) { refreshViews(); Atomics.store(i32, w32(flagAddr), 0); Atomics.notify(i32, w32(flagAddr)); } };
-			tmo = setTimeout(() => { stallSkips.readback = (stallSkips.readback || 0) + 1; logOnce('stallrb', 'stall: a read-back took over ' + STALL_WAIT + ' ms, the game goes on without it'); done(); }, STALL_WAIT);		// see STALL_WAIT
-			readback(p).catch((e) => logLine('readback failed: ' + (e && e.message || e))).finally(done);
+			const tok = {};
+			tmo = setTimeout(() => { tok.dead = true; stallSkips.readback = (stallSkips.readback || 0) + 1; logOnce('stallrb', 'stall: a read-back took over ' + STALL_WAIT + ' ms, the game goes on without it'); done(); }, STALL_WAIT);		// see STALL_WAIT
+			readback(p, tok).catch((e) => logLine('readback failed: ' + (e && e.message || e))).finally(done);
 			break;
 		}
 		case 38 /* SET_UAVS */: { bindEpoch[u32[p]]++; const st = u32[p], s0 = u32[p + 1], c = u32[p + 2]; for (let i = 0; i < c && s0 + i < 8; i++) { S.uav[st][s0 + i] = u32[p + 3 + i]; if (u32[p + 3 + c + i] !== 0xffffffff) setUavCounter(u32[p + 3 + i], u32[p + 3 + c + i]); } break; }
