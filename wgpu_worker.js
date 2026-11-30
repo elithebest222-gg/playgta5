@@ -1364,7 +1364,11 @@ function chunkCull(vsProg, psProg, inst) {
 	if (kind === 7 || kind === 8) { if (OCCL && occlHidden(bx)) return 2; keptWhy[7]++; return 0; }		// the ground and the water: only when hidden (they reach the horizon)
 	// moving fast: 15 m (or the minimum, if lower), small things at three times the size, no decals on the ground, trees only within 10 m
 	if (speedFast && kind === 3) return 1;
-	const dist = speedFast && CHUNK.dist > 0 ? Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 40), kind === 5 ? 15 : 40) : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 3 : CHUNK.tiny;		// moving fast: 40 m, enough to see the road ahead (trees 15 m, small things at 3x the size: driving to 20 fps)
+	// moving fast, by size: big things (half-diagonal over 15 m: buildings, road and bridge pieces) to 60 m so the street ahead stays, the rest (parked cars, poles, signs,
+	// props) to 30 m, trees 15 m
+	const big = speedFast && hx * hx + hy * hy + hz * hz > 225;
+	const fastDist = kind === 5 ? Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 15)) : big ? Math.min(Math.max(CHUNK.dist, 40), 60) : Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 30));
+	const dist = speedFast && CHUNK.dist > 0 ? fastDist : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 3 : CHUNK.tiny;		// moving fast: 40 m, enough to see the road ahead (trees 15 m, small things at 3x the size: driving to 20 fps)
 	if (dist > 0 && kind !== 2) {
 		const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy);
 		if (dx * dx + dy * dy > dist * dist) return 1;
