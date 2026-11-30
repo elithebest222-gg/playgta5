@@ -1045,6 +1045,9 @@ const HUD_FX = /^(radar|scaleform)/i;
 // vehicles are not held back (they never reach the distance test).
 const TEX_NEAR = 20, TEX_FAST_BUDGET = 2;
 let drawNear2 = 0;		// squared distance to the box of the draw being made (chunkCull), 0 when not known
+// The driving distances (trees 15 m, big things 60 m, the rest 30 m) times fastScale, which follows the frame rate while moving fast (each second: 15 % shorter below the
+// frame cap's pace, 8 % longer well above it; half to 1.3x). Some places are much heavier than others (downtown against the highway): one fixed distance was too much there.
+let fastScale = 1;
 function lazyReady(prog, stage, hud) {
 	const texs = prog.texBindings || (prog.texBindings = prog.info.bindings.filter((b) => b.kind === 'texture'));
 	let ok = true;
@@ -1373,7 +1376,7 @@ function chunkCull(vsProg, psProg, inst) {
 	// moving fast, by size: big things (half-diagonal over 15 m: buildings, road and bridge pieces) to 60 m so the street ahead stays, the rest (parked cars, poles, signs,
 	// props) to 30 m, trees 15 m
 	const big = speedFast && hx * hx + hy * hy + hz * hz > 225;
-	const fastDist = kind === 5 ? Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 15)) : big ? Math.min(Math.max(CHUNK.dist, 40), 60) : Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 30));
+	const fastDist = kind === 5 ? Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 15 * fastScale)) : big ? Math.min(Math.max(CHUNK.dist, 40), 60) * fastScale : Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 30 * fastScale));
 	const dist = speedFast && CHUNK.dist > 0 ? fastDist : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 3 : CHUNK.tiny;		// moving fast: 40 m, enough to see the road ahead (trees 15 m, small things at 3x the size: driving to 20 fps)
 	if (dist > 0 && kind !== 2) {
 		const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy);
@@ -4468,6 +4471,11 @@ async function present(id) {
 		else if (++chunkWin.n && tn - chunkWin.t >= 1000) {
 			const n = chunkWin.n, ms = (tn - chunkWin.t) / n, busy = gpuBusyMs(tn), gpu = Math.min(ms, (busy - chunkWin.gpu) / n);
 			chunkApplyScale(chunkAdaptStep(chunkScale, ms, gpu, chunkWin.idle / n, CHUNK_AUTO));
+			if (speedFast) {		// the driving distances follow the frame cap's pace (FAST_SCALE): shorter downtown, longer out on the highway
+				const goal = 1000 / (FRAME_CAP > 0 ? FRAME_CAP : 20);
+				if (ms > goal * 1.08) fastScale = Math.max(0.5, fastScale * 0.85);
+				else if (ms < goal * 0.9) fastScale = Math.min(1.3, fastScale * 1.08);
+			}
 			chunkWin.t = tn; chunkWin.n = 0; chunkWin.idle = chunkWin.wait = 0; chunkWin.gpu = busy;
 		}
 	}
