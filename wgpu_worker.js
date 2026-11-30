@@ -1040,6 +1040,11 @@ function texMaterialize(o) {
 // The HUD (the minimap's map, radar*, and Scaleform: the HUD, the phone, menus) is never held back by the budget: its small textures are made at once. The minimap's map
 // tiles stream in all the time while driving and lost the race for the 4 a frame to the world: the map part of the minimap stayed empty, only the blips showed.
 const HUD_FX = /^(radar|scaleform)/i;
+// Moving fast, a world object whose textures are not made yet waits until it is within TEX_NEAR metres (and at most TEX_FAST_BUDGET are made a frame): at speed the game
+// streams textures in all the time and making one costs Chrome's GPU process milliseconds; things further away appear a moment later, as you get to them. People and
+// vehicles are not held back (they never reach the distance test).
+const TEX_NEAR = 20, TEX_FAST_BUDGET = 2;
+let drawNear2 = 0;		// squared distance to the box of the draw being made (chunkCull), 0 when not known
 function lazyReady(prog, stage, hud) {
 	const texs = prog.texBindings || (prog.texBindings = prog.info.bindings.filter((b) => b.kind === 'texture'));
 	let ok = true;
@@ -1049,7 +1054,8 @@ function lazyReady(prog, stage, hud) {
 		if (!t || !t.lazy) continue;
 		if (lazyFrame !== presentCount) { lazyFrame = presentCount; lazyThisFrame = 0; }
 		if (hud) { texMaterialize(t); continue; }		// see HUD_FX
-		if (lazyThisFrame >= TEX_BUDGET) { ok = false; continue; }
+		if (speedFast && drawNear2 > TEX_NEAR * TEX_NEAR) { ok = false; continue; }		// moving fast: not before it is near (TEX_NEAR)
+		if (lazyThisFrame >= (speedFast ? Math.min(TEX_FAST_BUDGET, TEX_BUDGET) : TEX_BUDGET)) { ok = false; continue; }
 		lazyThisFrame++;
 		texMaterialize(t);
 	}
@@ -1378,6 +1384,7 @@ function chunkCull(vsProg, psProg, inst) {
 		if (d2 > r2 && r2 < tiny * tiny * d2) return 1;
 	}
 	if (OCCL && kind !== 2 && occlHidden(bx)) return 2;
+	{ const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy); drawNear2 = dx * dx + dy * dy; }		// for the texture gate while moving fast (see TEX_NEAR)
 	keptWhy[7]++;
 	return 0;
 }
@@ -3092,6 +3099,7 @@ function doDraw(p) {
 	let psProg = psObj ? shaderForDraw(psObj) : null;
 	if (!vsProg || (psObj && !psProg)) { if (vsObj.program === undefined || (psObj && psObj.program === undefined)) { pendingSkips++; return; } skipDraw('if (!vsProg || (psObj && !psProg)) { skippedDraws++; return;'); return; }
 	if (SKIP_FX.length && psProg && skipFxOf(psProg)) { fxSkipped++; return; }		// an effect left out altogether (SKIP_FX)
+	drawNear2 = 0;
 	if ((CHUNK.dist > 0 || CHUNK.tiny > 0 || OCCL) && kind < 4) { const c = chunkCull(vsProg, psProg, inst); if (c) { if (c === 1) chunkCulled++; else occlCulled++; return; } }		// too far, too small or hidden
 	if (DEPTH_DIRECT) {		// a depth buffer sampled with textureSample: the variant that loads it (depthLoadFor), so it is bound as it is, with no copy pass
 		const dv = depthLoadFor(vsObj, vsProg, 0), dp = psProg ? depthLoadFor(psObj, psProg, 1) : null;
