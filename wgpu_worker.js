@@ -1355,11 +1355,12 @@ function chunkCull(vsProg, psProg, inst) {
 	const hx = Math.abs(W[0]) * ex + Math.abs(W[4]) * ey + Math.abs(W[8]) * ez, hy = Math.abs(W[1]) * ex + Math.abs(W[5]) * ey + Math.abs(W[9]) * ez, hz = Math.abs(W[2]) * ex + Math.abs(W[6]) * ey + Math.abs(W[10]) * ez;
 	if (frameVP && kind !== 2 && frustumOut(bx)) { frustumCulled++; return 1; }		// wholly behind the camera or off the screen this frame
 	// the water's surface beyond WATER_DIST metres (?waterdist=N, the page's Potato: 60): ~30 draws a frame on the N100 Chromebook, much of it far out to sea
-	if (kind === 8 && WATER_DIST > 0) { const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy); if (dx * dx + dy * dy > WATER_DIST * WATER_DIST) return 1; }
+	const waterDist = speedFast ? (WATER_DIST > 0 ? Math.min(WATER_DIST, 100) : 100) : WATER_DIST;		// moving fast: the water's surface within 100 m
+	if (kind === 8 && waterDist > 0) { const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy); if (dx * dx + dy * dy > waterDist * waterDist) return 1; }
 	if (kind === 7 || kind === 8) { if (OCCL && occlHidden(bx)) return 2; keptWhy[7]++; return 0; }		// the ground and the water: only when hidden (they reach the horizon)
 	// moving fast: 15 m (or the minimum, if lower), small things at three times the size, no decals on the ground, trees only within 10 m
 	if (speedFast && kind === 3) return 1;
-	const dist = speedFast && CHUNK.dist > 0 ? Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 40), kind === 5 ? 25 : 40) : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 2 : CHUNK.tiny;		// moving fast: 40 m (trees 25 m), enough to see the road ahead
+	const dist = speedFast && CHUNK.dist > 0 ? Math.min(CHUNK.dist, Math.max(CHUNK_MIN_DIST, 40), kind === 5 ? 15 : 40) : CHUNK.dist, tiny = speedFast ? CHUNK.tiny * 3 : CHUNK.tiny;		// moving fast: 40 m, enough to see the road ahead (trees 15 m, small things at 3x the size: driving to 20 fps)
 	if (dist > 0 && kind !== 2) {
 		const dx = Math.max(0, Math.abs(wx - cx) - hx), dy = Math.max(0, Math.abs(wy - cy) - hy);
 		if (dx * dx + dy * dy > dist * dist) return 1;
@@ -1579,11 +1580,11 @@ function waterReflection(t, slice, ps) {
 	if (t.thr) { if (kind !== t.thr && kind !== 'blit') { t.reflect = null; t.thr = null; t.ui = false; t.every = 0; t.reflectNot = true; } return; }
 	const d = t.desc, flat = d.dimension !== '3d' && d.size.depthOrArrayLayers === 1, w = d.size.width, h = d.size.height;
 	if (kind === 'ui') {
-		if (UI_EVERY > 1 && !t.reflect && !t.water && t !== presentTex && presentW && flat && (w < presentW * 0.75 || h < presentH * 0.75)) throttle(t, 'ui', UI_EVERY);
+		if (UI_EVERY > 1 && !t.reflect && !t.water && t !== presentTex && presentW && flat && (w < presentW * 0.75 || h < presentH * 0.75)) throttle(t, 'ui', speedFast ? Math.min(30, UI_EVERY * 2) : UI_EVERY);		// moving fast: half as often
 		return;
 	}
 	if (PROBE_EVERY > 1 && !t.reflect && !t.water && t !== presentTex && flat) {
-		if (kind === 'sky' && w <= 64 && h <= 64) { throttle(t, 'sky', PROBE_EVERY); return; }
+		if (kind === 'sky' && w <= 64 && h <= 64) { throttle(t, 'sky', speedFast ? Math.min(30, PROBE_EVERY * 2) : PROBE_EVERY); return; }
 		if (kind === 'wsim' && w <= 512 && h <= 512) { throttle(t, 'wsim', Math.max(2, PROBE_EVERY >> 1)); return; }
 	}
 	if (kind === 'blit') return;		// neutral: blits go into interface targets and ordinary ones alike
