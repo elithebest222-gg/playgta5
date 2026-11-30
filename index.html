@@ -161,7 +161,9 @@ const q = new URLSearchParams(location.search);
 		const t = JSON.parse(localStorage.getItem('gta5-tuned') || '{}');
 		// 2026-11-29: the benchmark's winners on the N100 Chromebook (compile spacing at speed 240, no hidden-object culling) are the defaults now: values kept from
 		// older runs for those two are dropped once so the new defaults apply
-		if (localStorage.getItem('gta5-tuned-v') !== '2') { delete t.fastgap; delete t.occl; localStorage.setItem('gta5-tuned', JSON.stringify(t)); localStorage.setItem('gta5-tuned-v', '2'); }
+		if (localStorage.getItem('gta5-tuned-v') !== '2' && localStorage.getItem('gta5-tuned-v') !== '3') { delete t.fastgap; delete t.occl; }
+		// 2026-11-30: the next round's winners (no new-shader budget +16 %, phone/map/sky pictures every 24th frame +8 % and no hitches) are the defaults: kept values for them go
+		if (localStorage.getItem('gta5-tuned-v') !== '3') { delete t.mods; delete t.ui; delete t.probes; delete t.uiprobes; localStorage.setItem('gta5-tuned', JSON.stringify(t)); localStorage.setItem('gta5-tuned-v', '3'); }
 		for (const [k, v] of Object.entries(t)) if (!q.has(k)) q.set(k, v);
 	} catch (e) { /* nothing kept */ }
 	// uiprobes=N (the benchmark's one switch for both): the interface pictures and the sky's light and ripples every N frames
@@ -1010,7 +1012,7 @@ const LOW_ARGS = () => [...MEM_ARGS(), '-shadowQuality=' + (q.get('shadows') ===
 // two benchmark runs (+73 %, +109 %), and with the longer distance more of what is in range is off to the sides.
 // Benchmark: read-backs every 16th frame and the phone/map/sky pictures every 12th won two runs in a row on an N100 Chromebook (and three of the last four).
 // (read-backs every 32nd frame: +105 % in the next city run; fewer read-backs won at every step, 4 -> 8 -> 16 -> 32)
-const LOW_SPEED = { texBudget: 4, fastGap: 240, aheadWait: 300, mods: 0, probes: 12, speedCull: true, pop: '2,4', rbEvery: 32, compiles: 1, frustum: true, boxKb: 1024, ui: 12, args: LOW_ARGS, reflect: 60, effectsOff: true, chunk: '100,10,40', occl: false, fpsGoal: 50, aheadPlay: 0 };
+const LOW_SPEED = { texBudget: 4, fastGap: 240, aheadWait: 300, mods: 0, probes: 24, speedCull: true, pop: '2,4', rbEvery: 32, compiles: 1, frustum: true, boxKb: 1024, ui: 24, args: LOW_ARGS, reflect: 60, effectsOff: true, chunk: '100,10,40', occl: false, fpsGoal: 50, aheadPlay: 0 };
 const SKIP_LOW = 'grass,trees_lod,trees_camera_aligned,cable,decal_dirt,decal_glue,decal_shadow_only,vehicle_interior,vehicle_dash,vehicle_badges,vehicle_decal,clouds,ptfx_trail,vfx_decal';
 const LOW_ABOUT = 'at most 2 passers-by and 4 traffic cars around you (mission characters and cars are not affected), no grass, no far-away (still) trees, no power cables, dirt decals, clouds, tyre trails, car interiors (seats, dashboards) or decals on cars, the lowest world and effects; buildings and props drawn within 100 m of you (down to 40 m while the game is slow or you move fast, more when there is room), small things only up close (car wheels too), nothing that is hidden behind a building or a hill or behind the camera. People and cars are always drawn.';
 const QUALITY = {
