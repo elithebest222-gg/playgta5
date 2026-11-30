@@ -1037,7 +1037,10 @@ function texMaterialize(o) {
 	return tex;
 }
 // the draw's textures (vs or ps stage): makes the ones not made yet within this frame's budget; false while any is still waiting
-function lazyReady(prog, stage) {
+// The HUD (the minimap's map, radar*, and Scaleform: the HUD, the phone, menus) is never held back by the budget: its small textures are made at once. The minimap's map
+// tiles stream in all the time while driving and lost the race for the 4 a frame to the world: the map part of the minimap stayed empty, only the blips showed.
+const HUD_FX = /^(radar|scaleform)/i;
+function lazyReady(prog, stage, hud) {
 	const texs = prog.texBindings || (prog.texBindings = prog.info.bindings.filter((b) => b.kind === 'texture'));
 	let ok = true;
 	for (let i = 0; i < texs.length; i++) {
@@ -1045,6 +1048,7 @@ function lazyReady(prog, stage) {
 		const t = srv && !srv.isBuf ? objs.get(srv.res) : null;
 		if (!t || !t.lazy) continue;
 		if (lazyFrame !== presentCount) { lazyFrame = presentCount; lazyThisFrame = 0; }
+		if (hud) { texMaterialize(t); continue; }		// see HUD_FX
 		if (lazyThisFrame >= TEX_BUDGET) { ok = false; continue; }
 		lazyThisFrame++;
 		texMaterialize(t);
@@ -3102,7 +3106,8 @@ function doDraw(p) {
 	if ((REFLECT_EVERY > 1 || UI_EVERY > 1 || PROBE_EVERY > 1) && psProg && t0 && !t0.reflectNot && t0.reflect !== undefined) waterReflection(t0, r0.slice, psProg);
 	if (t0 && t0.thr) { if (!reflectDue(t0, r0.slice)) { ov.uiSkip++; return; } ov.ui++; }		// an interface picture: decided once its draw is known to be the interface's (waterReflection)
 	if (pendingClears.length && (drawReadsPending(vsProg, 0) || drawReadsPending(psProg, 1))) flushPendingClears();
-	if (lazyLive > 0 && (!lazyReady(vsProg, 0) | (psProg ? !lazyReady(psProg, 1) : false))) { lazyWaits++; pendingSkips++; return; }		// textures not made yet (TEX_BUDGET)
+	const hud = !!psProg && (psProg.hud !== undefined ? psProg.hud : (psProg.hud = HUD_FX.test(psProg.label || '')));
+	if (lazyLive > 0 && (!lazyReady(vsProg, 0, hud) | (psProg ? !lazyReady(psProg, 1, hud) : false))) { lazyWaits++; pendingSkips++; return; }		// textures not made yet (TEX_BUDGET)
 	prepareDepthProxies(vsProg, 0);
 	if (psProg) prepareDepthProxies(psProg, 1);
 	for (let attempt = 0; ; attempt++) {
