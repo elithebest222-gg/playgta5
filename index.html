@@ -423,6 +423,17 @@ setInterval(() => {
 	el.classList.remove('gone');
 	clearTimeout(diagTimer);
 }, 1000);
+// Game memory almost full: the engine's resource memory fills up over a long session (768, then 1280, then 2048 MB), and once it is full the next heavy place (Michael's
+// house in "Complications") cannot be loaded and the game waits for good. Above 90 % the player is told to save and reload the page (a fresh page starts empty).
+let memWarnT = -1e9;
+function memWarn(line) {
+	const rv = /resource virtual (\d+)\/(\d+) MB/.exec(line);
+	if (!rv || +rv[1] < +rv[2] * 0.9 || performance.now() - memWarnT < 300000) return;
+	memWarnT = performance.now();
+	hud.textContent = 'Game memory is almost full (' + rv[1] + ' of ' + rv[2] + ' MB). Save soon (finish a mission or sleep in a bed), then reload the page with Ctrl+Shift+R: a full memory freezes the game at the next big place.';
+	hud.style.color = '#fc6';
+	setTimeout(() => { if (/^Game memory is almost full/.test(hud.textContent)) { hud.textContent = ''; hud.style.color = ''; } }, 30000);
+}
 // The NaN hunt's full report (?nanhunt=1: the device, the bad draw's inputs and its shaders): copied or saved by the player and sent with the bug report. Press Esc
 // first to free the mouse from the game.
 function showNanReport(report) {
@@ -758,7 +769,7 @@ function startProgress() {
 			return;
 		}		// the game's own stall reports and errors (game.js consoleLine): the freeze note
 		if (m.lines) {
-			for (const l of m.lines) { gameTail.push(l); if (gameTail.length > 4) gameTail.shift(); const d = /streaming dev (\d+):/.exec(l); if (d) streamDev[d[1]] = l; if (/\[wasm\] mem:/.test(l)) gameMem = l; }
+			for (const l of m.lines) { gameTail.push(l); if (gameTail.length > 4) gameTail.shift(); const d = /streaming dev (\d+):/.exec(l); if (d) streamDev[d[1]] = l; if (/\[wasm\] mem:/.test(l)) { gameMem = l; memWarn(l); } }
 			if (loadingGone || !m.lines.length) return;		// the log line above the progress bar is gone: no DOM work for it during play
 			lastLine = m.lines[m.lines.length - 1];
 			dirty = true;
