@@ -1584,7 +1584,10 @@ function waterReflection(t, slice, ps) {
 		return;
 	}
 	if (PROBE_EVERY > 1 && !t.reflect && !t.water && t !== presentTex && flat) {
-		if (kind === 'sky' && w <= 64 && h <= 64) { throttle(t, 'sky', speedFast ? Math.min(30, PROBE_EVERY * 2) : PROBE_EVERY); return; }
+		// the cars' reflection map (cubemap_reflect) is bigger than 64x64 and was never throttled: ~230 of ~850 draws a frame on the N100 Chromebook. Any size for it (never
+		// the frame itself or a screen-sized target), at most every 60th frame while moving fast.
+		const crefl = /^cubemap_reflect::/.test(ps.label) && t !== presentTex && !(presentW && w >= presentW * 0.75 && h >= presentH * 0.75);
+		if (kind === 'sky' && ((w <= 64 && h <= 64) || crefl)) { throttle(t, 'sky', speedFast ? Math.min(60, PROBE_EVERY * 2) : PROBE_EVERY); return; }
 		if (kind === 'wsim' && w <= 512 && h <= 512) { throttle(t, 'wsim', Math.max(2, PROBE_EVERY >> 1)); return; }
 	}
 	if (kind === 'blit') return;		// neutral: blits go into interface targets and ordinary ones alike
